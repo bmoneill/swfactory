@@ -92,7 +92,29 @@ async def logout(request: Request, session=Depends(require_user)):
 
 
 # ---------------------------------------------------------------- issues
+ATTENTION = {  # status -> (what the human must do, link suffix); order = priority
+    Status.IN_REVIEW: ("Review and merge", "/review"),
+    Status.NEEDS_INFO: ("Answer the agent's question", ""),
+    Status.PROPOSED: ("Accept or reject", ""),
+    Status.BLOCKED: ("Unblock or retry", ""),
+}
+RECENT_LIMIT = 10
+
+
 @router.get("/", response_class=HTMLResponse)
+def dashboard(request: Request, session=Depends(require_user)):
+    fx = request.app.state.fx
+    issues = [i for store in fx.stores.values() for i in store.list()]
+    order = list(ATTENTION)
+    attention = sorted((i for i in issues if i.status in ATTENTION),
+                       key=lambda i: (order.index(i.status), i.created, i.id))
+    recent = sorted(issues, key=lambda i: (i.created, i.id), reverse=True)[:RECENT_LIMIT]
+    return render(request, "dashboard.html", session, attention=attention, recent=recent, attention_map=ATTENTION,
+                  costs={(i.target, i.id): fx.db.issue_cost(i.target, i.id) for i in recent},
+                  paused=fx.budget.paused, cost_today=fx.db.cost_today())
+
+
+@router.get("/issues", response_class=HTMLResponse)
 def issues_list(request: Request, session=Depends(require_user), target: str = "", status: str = "",
                 origin: str = "", q: str = "", sort: str = "created", dir: str = "desc"):
     fx = request.app.state.fx

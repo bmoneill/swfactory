@@ -95,6 +95,19 @@ def test_create_and_accept_checkbox_and_pause(client):
     assert client.fx.budget.limit("max_cost_per_day") == 3.0
 
 
+def test_dashboard_attention_and_recent(client):
+    login(client)
+    store = client.fx.stores["project"]
+    store.create(title="Proposed one", body="b", actor="human:admin", labels=[], status=Status.PROPOSED)
+    store.create(title="Accepted one", body="b", actor="human:admin", labels=[], status=Status.ACCEPTED)
+    html = client.get("/").text
+    attention = html.split("Recent issues")[0]
+    assert "Proposed one" in attention and "Accepted one" not in attention
+    recent = html.split("Recent issues")[1]
+    assert "Proposed one" in recent and "Accepted one" in recent
+    assert "Accepted one" in client.get("/issues").text
+
+
 def test_issue_list_sorting_and_runs_page_links(client):
     login(client)
     csrf = token(client.get("/issues/new").text)
@@ -102,14 +115,14 @@ def test_issue_list_sorting_and_runs_page_links(client):
         client.post("/issues/new", data={"target": "project", "title": title, "body": "b", "csrf": csrf})
 
     def order(qs):
-        html = client.get("/" + qs).text
+        html = client.get("/issues" + qs).text
         return [t for t in ("Banana", "apple", "Cherry") if t in html], sorted(
             ("Banana", "apple", "Cherry"), key=html.index)
 
     assert order("?sort=title&dir=asc")[1] == ["apple", "Banana", "Cherry"]
     assert order("?sort=title&dir=desc")[1] == ["Cherry", "Banana", "apple"]
-    assert client.get("/?sort=bogus&dir=sideways").status_code == 200
-    assert "sort=title" in client.get("/").text  # header links
+    assert client.get("/issues?sort=bogus&dir=sideways").status_code == 200
+    assert "sort=title" in client.get("/issues").text  # header links
 
     rid = client.fx.db.create_run(target="project", issue_id="1", role="implement", model="fake:x")
     html = client.get("/runs").text
