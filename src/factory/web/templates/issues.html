@@ -1,12 +1,12 @@
 {% extends "base.html" %}{% block body %}
 <h1>Issues</h1>
 <form method="get" class="card">
- <select name="target"><option value="">all targets</option>{% for t in targets %}<option {{ 'selected' if f.target==t }}>{{ t }}</option>{% endfor %}</select>
+ <select name="target"><option value="">all targets</option>{% for t in targets %}<option value="{{ t }}" {{ 'selected' if f.target==t }}>{{ target_label(t) }}</option>{% endfor %}</select>
  <select name="status"><option value="">any status</option>{% for s in statuses %}<option {{ 'selected' if f.status==s }}>{{ s }}</option>{% endfor %}</select>
  <select name="origin"><option value="">any origin</option><option {{ 'selected' if f.origin=='human' }}>human</option><option {{ 'selected' if f.origin=='agent' }}>agent</option></select>
  <input name="q" value="{{ f.q }}" placeholder="search"><input type="hidden" name="sort" value="{{ sort }}"><input type="hidden" name="dir" value="{{ dir }}"><button>Filter</button></form>
 {% macro th(key, label) %}<th><a href="?{{ {'target': f.target, 'status': f.status, 'origin': f.origin, 'q': f.q, 'sort': key, 'dir': ('asc' if dir == 'desc' else 'desc') if sort == key else 'asc'} | urlencode }}" style="color:inherit;text-decoration:none">{{ label }}{% if sort == key %} {{ '▲' if dir == 'asc' else '▼' }}{% endif %}</a></th>{% endmacro %}
 <table><tr>{{ th('id', '#') }}{{ th('target', 'Target') }}{{ th('title', 'Title') }}{{ th('status', 'Status') }}{{ th('origin', 'Origin') }}{{ th('cost', 'Cost') }}</tr>
-{% for i in issues %}<tr><td><a href="/issues/{{ i.target }}/{{ i.id }}">{{ i.id }}</a></td><td>{{ i.target }}</td><td>{{ i.title }}</td>
+{% for i in issues %}<tr><td><a href="/issues/{{ i.target }}/{{ i.id }}">{{ i.id }}</a></td><td>{{ target_label(i.target) }}</td><td>{{ i.title }}</td>
 <td><span class="tag">{{ i.status.value }}</span></td><td class="mut">{{ i.origin }}</td><td class="mut">${{ '%.2f' % costs[(i.target,i.id)] }}</td></tr>
 {% else %}<tr><td colspan="6" class="mut">No issues.</td></tr>{% endfor %}</table>{% endblock %}

@@ -23,11 +23,12 @@ def _secret(fx) -> str:
 
 
 def create_app(fx, scheduler=None, secure_cookies: bool = False) -> FastAPI:
-    app = FastAPI(title="Software Factory", docs_url=None, redoc_url=None, openapi_url=None)
     s = fx.cfg.server
+    app = FastAPI(title=s.title, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.fx, app.state.scheduler = fx, scheduler
     app.state.auth = Auth(_secret(fx), s.admin_user, s.admin_password_hash, secure_cookies)
     app.state.templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+    app.state.templates.env.globals.update(factory_title=s.title, target_label=fx.cfg.target_label)
 
     @app.exception_handler(NotAuthenticated)
     async def _unauth(request: Request, exc: NotAuthenticated):

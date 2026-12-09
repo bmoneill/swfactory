@@ -1,5 +1,5 @@
 {% extends "base.html" %}{% block body %}
-<h1>{{ issue.target }} #{{ issue.id }}: {{ issue.title }}</h1>
+<h1>{{ target_label(issue.target) }} #{{ issue.id }}: {{ issue.title }}</h1>
 {% if msg %}<div class="flash ok">{{ msg }}</div>{% endif %}{% if err %}<div class="flash bad">{{ err }}</div>{% endif %}
 <p><span class="tag">{{ issue.status.value }}</span> <span class="mut">origin {{ issue.origin }} · cost ${{ '%.2f' % cost }}{% if issue.branch %} · branch {{ issue.branch }}{% endif %}</span></p>
 <div class="card"><pre>{{ issue.body }}</pre></div>

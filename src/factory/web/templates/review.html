@@ -1,5 +1,5 @@
 {% extends "base.html" %}{% block body %}
-<h1>Review: {{ issue.target }} #{{ issue.id }} {{ issue.title }}</h1>
+<h1>Review: {{ target_label(issue.target) }} #{{ issue.id }} {{ issue.title }}</h1>
 {% if err %}<div class="flash bad">{{ err }}</div>{% endif %}
 <p class="mut">branch {{ issue.branch }} · reviewing commit <code>{{ head[:12] }}</code></p>
 {% if stale %}<div class="flash bad">The branch head differs from the commit the factory recorded. Merge is blocked until the issue is re-submitted.</div>{% endif %}

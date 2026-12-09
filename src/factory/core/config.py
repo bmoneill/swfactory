@@ -46,6 +46,18 @@ class ServerConfig:
     admin_user: str = "admin"
     admin_password_hash: str = ""
     secret_key: str = ""
+    title: str = "Software Factory"  # the factory's own name: nav bar, page titles
+    project_name: str = ""           # what the project target is called in the UI; "" shows the target key
+
+
+def display_name(name: str, value, *, default: str = "") -> str:
+    """Validate a name that is shown in the UI. Rendering escapes it; this keeps it to one short printable line."""
+    if not isinstance(value, str):
+        raise ValueError(f"{name}: must be a string")
+    v = value.strip() or default
+    if len(v) > 80 or not v.isprintable():
+        raise ValueError(f"{name}: must be at most 80 printable characters on one line")
+    return v
 
 
 @dataclass
@@ -164,6 +176,16 @@ class Config:
                 return t.name
         return next(iter(self.targets))
 
+    def target_label(self, target: str) -> str:
+        """How a target is named in the UI. `server.project_name` labels the project (the first target that is not
+        the factory); every other target, and the project when no name is set, shows its key. The key stays the
+        identifier in URLs, data paths and git history."""
+        t = self.targets.get(target)
+        if t and not t.is_factory and self.server.project_name:
+            if target == next((n for n, x in self.targets.items() if not x.is_factory), None):
+                return self.server.project_name
+        return target
+
     def sandbox_for(self, target: str | None) -> SandboxConfig:
         t = self.targets.get(target) if target else None
         return (t.sandbox if t and t.sandbox else None) or self.sandbox
@@ -184,6 +206,8 @@ def from_dict(raw: dict, base_dir: Path | None = None) -> Config:
     raw = dict(raw)
     cfg = Config(base_dir=base_dir or Path.cwd())
     cfg.server = _build(ServerConfig, raw.get("server", {}))
+    cfg.server.title = display_name("server.title", cfg.server.title, default=ServerConfig.title)
+    cfg.server.project_name = display_name("server.project_name", cfg.server.project_name)
     cfg.models = dict(raw.get("models", {}))
     cfg.budget = _build(BudgetConfig, raw.get("budget", {}))
     for f in fields(BudgetConfig):

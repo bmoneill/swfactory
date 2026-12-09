@@ -3,12 +3,12 @@
 {% if paused %}<div class="flash warn">The factory is paused. <a href="/controls">Controls</a></div>{% endif %}
 <h2>Needs your attention <span class="tag">{{ attention|length }}</span></h2>
 <table><tr><th>#</th><th>Target</th><th>Title</th><th>Status</th><th>Action</th></tr>
-{% for i in attention %}{% set a = attention_map[i.status] %}<tr><td><a href="/issues/{{ i.target }}/{{ i.id }}">{{ i.id }}</a></td><td>{{ i.target }}</td><td>{{ i.title }}</td>
+{% for i in attention %}{% set a = attention_map[i.status] %}<tr><td><a href="/issues/{{ i.target }}/{{ i.id }}">{{ i.id }}</a></td><td>{{ target_label(i.target) }}</td><td>{{ i.title }}</td>
 <td><span class="tag">{{ i.status.value }}</span></td><td><a href="/issues/{{ i.target }}/{{ i.id }}{{ a[1] }}">{{ a[0] }}</a></td></tr>
 {% else %}<tr><td colspan="5" class="mut">Nothing needs your attention.</td></tr>{% endfor %}</table>
 <h2>Recent issues <a class="mut" href="/issues" style="font-size:13px;font-weight:normal">view all</a></h2>
 <table><tr><th>#</th><th>Target</th><th>Title</th><th>Status</th><th>Origin</th><th>Cost</th></tr>
-{% for i in recent %}<tr><td><a href="/issues/{{ i.target }}/{{ i.id }}">{{ i.id }}</a></td><td>{{ i.target }}</td><td>{{ i.title }}</td>
+{% for i in recent %}<tr><td><a href="/issues/{{ i.target }}/{{ i.id }}">{{ i.id }}</a></td><td>{{ target_label(i.target) }}</td><td>{{ i.title }}</td>
 <td><span class="tag">{{ i.status.value }}</span></td><td class="mut">{{ i.origin }}</td><td class="mut">${{ '%.2f' % costs[(i.target,i.id)] }}</td></tr>
 {% else %}<tr><td colspan="6" class="mut">No issues yet. <a href="/issues/new">Create one</a>.</td></tr>{% endfor %}</table>
 {% endblock %}

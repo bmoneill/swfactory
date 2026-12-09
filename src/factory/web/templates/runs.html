@@ -1,6 +1,6 @@
 {% extends "base.html" %}{% block body %}<h1>Runs</h1>
 <table><tr><th>Run</th><th>Target</th><th>Issue</th><th>Role</th><th>Description</th><th>Outcome</th><th>Tokens</th><th>Cost</th></tr>
-{% for r in runs %}{% set title = titles.get((r.target, r.issue_id)) %}<tr><td><a href="/runs/{{ r.id }}">{{ r.id }}</a></td><td>{{ r.target }}</td>
+{% for r in runs %}{% set title = titles.get((r.target, r.issue_id)) %}<tr><td><a href="/runs/{{ r.id }}">{{ r.id }}</a></td><td>{{ target_label(r.target) }}</td>
 <td>{% if r.issue_id %}<a href="/issues/{{ r.target }}/{{ r.issue_id }}">{{ r.issue_id }}</a>{% endif %}</td><td>{{ r.role }}</td>
 <td>{% if r.summary %}{{ r.summary | truncate(140) }}{% else %}<span class="mut">{{ r.role }}{% if title %}: {{ title }}{% endif %}</span>{% endif %}</td>
 <td>{{ r.outcome or r.status }}</td><td>{{ r.tokens_in + r.tokens_out }}</td><td>${{ '%.2f' % r.cost }}</td></tr>

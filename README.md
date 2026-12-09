@@ -135,6 +135,11 @@ export OPENAI_API_KEY="sk-..."            # only if a role uses openai:
 lives only in the hash, and the admin username is `admin` by default (set in
 `[server]`). API keys stay in the host process. They never enter the sandbox.
 
+To name your deployment, set `title` (shown in the nav bar and page titles) and
+`project_name` (what the project target is called throughout the UI, e.g.
+`overachiever`) in `[server]`. The target key in `[targets.<key>]` stays the
+internal identifier, so changing `project_name` never touches your data.
+
 ### 6. Start the factory
 
 ```bash

@@ -1,7 +1,7 @@
 {% extends "base.html" %}{% block body %}
 <h1>New issue</h1>
 <form method="post" class="card"><input type="hidden" name="csrf" value="{{ csrf }}">
-<p><label>Target <select name="target">{% for t in targets %}<option>{{ t }}</option>{% endfor %}</select></label></p>
+<p><label>Target <select name="target">{% for t in targets %}<option value="{{ t }}">{{ target_label(t) }}</option>{% endfor %}</select></label></p>
 <p><input name="title" placeholder="Title" required style="width:100%;box-sizing:border-box"></p>
 <p><textarea name="body" placeholder="Describe the problem or change"></textarea></p>
 <p><input name="labels" placeholder="labels, comma separated"></p>
