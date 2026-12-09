@@ -1,7 +1,51 @@
-{% extends "base.html" %}{% block body %}<h1>Controls</h1>
+{% extends "base.html" %}
+{% set hints = {
+ 'max_cost_per_run': ('$', 'Most one agent run may spend.'),
+ 'max_cost_per_issue': ('$', 'Most all runs on one issue may spend, including retries and reviews.'),
+ 'max_tokens_per_run': ('tokens', 'Most tokens one agent run may use.'),
+ 'max_cost_per_day': ('$', 'Most the whole factory may spend in a day.'),
+ 'max_cost_per_day_per_target': ('$', 'Most a single target may spend in a day.'),
+ 'max_agent_issues_per_day': ('issues', 'How many issues agents may file per day.'),
+ 'max_feedback_per_run': ('notes', 'How many feedback notes one run may leave.'),
+ 'max_feedback_per_day': ('notes', 'How many feedback notes agents may leave per day.')} %}
+{% block head %}<style>
+.ctl-status{display:flex;align-items:center;gap:1rem 1.25rem;flex-wrap:wrap;padding:1.25rem 1.4rem;border-left:5px solid var(--ts)}
+.ctl-status .big{display:flex;align-items:center;gap:.8rem;flex:1;min-width:14rem}
+.ctl-status .dot{width:14px;height:14px;border-radius:50%;background:var(--ts);box-shadow:0 0 0 5px color-mix(in srgb,var(--ts) 22%,transparent)}
+.ctl-status h2{font-size:1.2rem;color:var(--tc)}
+.ctl-status p{margin:.15rem 0 0;color:var(--mut)}
+.chips{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
+.chip{display:inline-flex;gap:.45rem;align-items:center;padding:.25rem .7rem;border:1px solid var(--line);border-radius:99px;background:var(--surface);font-size:12.5px;color:var(--mut)}
+.chip b{color:var(--fg);font-weight:650}
+.budgets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.2rem 1.5rem}
+@media(max-width:700px){.budgets{grid-template-columns:1fr}}
+.budgets label.field{margin-bottom:.8rem}
+.inp{display:flex;align-items:center;margin-top:.3rem;border:1px solid var(--line-2);border-radius:var(--radius-s);background:var(--surface);overflow:hidden}
+.inp:focus-within{outline:2px solid color-mix(in srgb,var(--acc) 45%,transparent);border-color:var(--acc)}
+.inp input{border:0;border-radius:0;outline:0;flex:1;min-width:0;margin:0;font-weight:400;background:transparent}
+.inp input:focus{outline:0}
+.inp .u{padding:0 .7rem;color:var(--mut);font-size:12.5px;background:var(--surface-2);align-self:stretch;display:flex;align-items:center;border-right:1px solid var(--line)}
+.inp .u.after{border-right:0;border-left:1px solid var(--line)}
+.hint{display:block;font-weight:400;font-size:12.5px;color:var(--mut);margin-top:.25rem}
+</style>{% endblock %}
+{% block body %}
+<div class="page-head"><div><h1>Controls</h1><div class="sub">Pause the factory and set spending limits.</div></div>
+<div class="chips"><span class="chip">Release <code>{{ release }}</code></span><span class="chip">Cost today <b>{{ cost_today|money }}</b></span></div></div>
 {% if err %}<div class="flash bad">{{ err }}</div>{% endif %}
-<div class="card">Deployed release: <code>{{ release }}</code> · cost today ${{ '%.2f' % cost_today }}<br>
-Orchestrator: <strong class="{{ 'bad' if paused else 'ok' }}">{{ 'PAUSED' if paused else 'running' }}</strong>
-<form method="post" action="/controls/pause" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="paused" value="{{ '0' if paused else '1' }}"><button class="{{ 'primary' if paused else 'danger' }}">{{ 'Resume' if paused else 'Pause (kill switch)' }}</button></form></div>
-<h2>Budgets</h2><form method="post" action="/controls/budget" class="card"><input type="hidden" name="csrf" value="{{ csrf }}"><table>
-{% for n, v in limits.items() %}<tr><td>{{ n }}</td><td><input name="{{ n }}" value="{{ v }}"></td></tr>{% endfor %}</table><button class="primary">Save</button></form>{% endblock %}
+
+<div class="card ctl-status {{ 't-amber' if paused else 't-green' }}">
+ <div class="big"><span class="dot"></span><div><h2>{{ 'Paused' if paused else 'Running' }}</h2>
+ <p>{% if paused %}Agents will not start new work. Runs already going will finish.{% else %}Agents pick up accepted issues as they arrive.{% endif %}</p></div></div>
+ <form method="post" action="/controls/pause" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="paused" value="{{ '0' if paused else '1' }}"><button class="{{ 'success' if paused else 'danger' }}">{{ '▶ Resume' if paused else '⏸ Pause (kill switch)' }}</button></form>
+</div>
+
+<div class="section"><h2>Budgets</h2></div>
+<form method="post" action="/controls/budget" class="card"><input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="budgets">
+{% for n, v in limits.items() %}{% set h = hints.get(n, ('', '')) %}
+<label class="field">{{ n|humanize }}
+ <span class="inp">{% if h[0] == '$' %}<span class="u">$</span>{% endif %}<input name="{{ n }}" value="{{ v }}" inputmode="decimal">{% if h[0] and h[0] != '$' %}<span class="u after">{{ h[0] }}</span>{% endif %}</span>
+ {% if h[1] %}<span class="hint">{{ h[1] }}</span>{% endif %}</label>
+{% endfor %}</div>
+<div class="actions"><button class="primary">Save budgets</button><span class="mut sm">Invalid values are rejected and nothing is saved.</span></div></form>
+{% endblock %}
