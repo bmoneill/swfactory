@@ -4,8 +4,8 @@ A baseline, self-improving, git-based software factory.
 
 ## What it is
 
-This is a proof-of-concept for a software factory that can manage the entire
-lifecycle of a software project, from issue tracking to code review and
+This is a proof-of-concept for a self-improving software factory that can manage
+the entire lifecycle of a software project, from issue tracking to code review and
 deployment. It is designed to be self-improving, meaning it can learn from past
 experiences and improve its processes over time.
 
@@ -19,6 +19,15 @@ experiences and improve its processes over time.
   code and issues.
 - Agents manage the vast majority of the work, with humans only needed for
   triage, final review, and deployment.
+
+## Self-Improvement
+
+This repository is the base. It is most likely not the best solution for your project.
+Many features are intentionally missing because they may not apply to your project.
+For example, you may want to have a different issue lifecycle, or maybe you are
+building a UI-heavy app and want agents to generate screenshots and videos for review.
+You can ask the factory to add new features, and it will implement them, test
+them, and deploy them to itself.
 
 ## SDLC
 
@@ -187,7 +196,6 @@ project (or a type of project) should not be committed here.
 
 General improvements to the factory itself are welcome. Please open an issue
 for any bug or feature request, and submit a pull request for any code change.
-t
 
 ### Next steps
 
