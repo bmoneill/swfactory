@@ -1,0 +1,6 @@
+{% extends "base.html" %}{% block body %}
+<h1>Sign in</h1>{% if error %}<div class="flash bad">{{ error }}</div>{% endif %}
+<form method="post" action="/login" class="card"><input type="hidden" name="csrf" value="{{ pre_csrf }}">
+<p><label>User<br><input name="username" autocomplete="username" autofocus required></label></p>
+<p><label>Password<br><input type="password" name="password" autocomplete="current-password" required></label></p>
+<button class="primary">Sign in</button></form>{% endblock %}

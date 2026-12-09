@@ -1,0 +1,27 @@
+{% extends "base.html" %}{% block body %}
+<h1>{{ issue.target }} #{{ issue.id }}: {{ issue.title }}</h1>
+{% if msg %}<div class="flash ok">{{ msg }}</div>{% endif %}{% if err %}<div class="flash bad">{{ err }}</div>{% endif %}
+<p><span class="tag">{{ issue.status.value }}</span> <span class="mut">origin {{ issue.origin }} · cost ${{ '%.2f' % cost }}{% if issue.branch %} · branch {{ issue.branch }}{% endif %}</span></p>
+<div class="card"><pre>{{ issue.body }}</pre></div>
+
+{% if issue.status.value == 'proposed' %}<div class="card"><strong>Is this issue worth fixing?</strong>
+<form method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/accept"><input type="hidden" name="csrf" value="{{ csrf }}">
+<input name="reason" placeholder="optional note"> <button class="primary">Accept</button></form>
+<form method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/reject"><input type="hidden" name="csrf" value="{{ csrf }}">
+<input name="reason" placeholder="reason (required)" required> <button class="danger">Reject</button></form></div>{% endif %}
+{% if issue.status.value == 'needs_info' %}<div class="card"><strong>The agent is waiting for an answer</strong>
+<form method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/answer"><input type="hidden" name="csrf" value="{{ csrf }}">
+<textarea name="answer" required></textarea><button class="primary">Answer and re-queue</button></form></div>{% endif %}
+{% if issue.status.value == 'in_review' %}<p><a href="/issues/{{ issue.target }}/{{ issue.id }}/review"><button class="primary">Review the change</button></a></p>{% endif %}
+{% if issue.status.value == 'blocked' %}<div class="card"><form method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/retry"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Re-queue</button></form>
+<form method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/reject"><input type="hidden" name="csrf" value="{{ csrf }}"><input name="reason" placeholder="reason" required> <button class="danger">Reject</button></form></div>{% endif %}
+
+<h2>Timeline</h2>
+{% for e in timeline %}<div class="card"><span class="mut">{{ e.date }} · {{ e.actor }}</span><br>
+{% if e.action == 'transition' %}<strong>{{ e['from'] }} → {{ e.to }}</strong>{% if e.reason %} — {{ e.reason }}{% endif %}
+{% elif e.action == 'create' %}<strong>created ({{ e.to }})</strong>
+{% elif e.comment %}<strong>{{ e.comment.kind }}</strong><pre>{{ e.comment.body }}</pre>
+{% else %}{{ e.action }}{% endif %}
+{% if e.run %}<span class="mut"> run <a href="/runs/{{ e.run }}">{{ e.run }}</a></span>{% endif %} <span class="mut">{{ e.sha }}</span></div>{% endfor %}
+<h2>Runs</h2><table>{% for r in runs %}<tr><td><a href="/runs/{{ r.id }}">{{ r.id }}</a></td><td>{{ r.role }}</td><td>{{ r.outcome }}</td><td>${{ '%.2f' % r.cost }}</td></tr>{% else %}<tr><td class="mut">none</td></tr>{% endfor %}</table>
+{% endblock %}

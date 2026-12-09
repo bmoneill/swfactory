@@ -1,0 +1,10 @@
+{% extends "base.html" %}{% block body %}<h1>Agent feedback</h1>
+<p class="mut">Raw input to Retro. Never an issue and never a gate.</p>
+<form method="get" class="card"><select name="status"><option value="">any status</option>{% for s in ['new','clustered','dismissed'] %}<option {{ 'selected' if f.status==s }}>{{ s }}</option>{% endfor %}</select>
+<select name="category"><option value="">any category</option>{% for c in categories %}<option {{ 'selected' if f.category==c }}>{{ c }}</option>{% endfor %}</select><button>Filter</button></form>
+<table><tr><th>#</th><th>Category</th><th>Text</th><th>From</th><th>Status</th><th></th></tr>
+{% for i in items %}<tr><td>{{ i.id }}</td><td>{{ i.category }}</td><td>{{ i.text }}</td><td class="mut">{{ i.role }} {{ i.run_id }}</td>
+<td>{{ i.status }}{% if i.issue_ref %} → {{ i.issue_ref }}{% endif %}</td>
+<td>{% if i.status != 'dismissed' %}<form method="post" action="/feedback/{{ i.id }}/dismiss" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Dismiss</button></form>{% endif %}</td></tr>{% endfor %}</table>
+<h2>Add feedback</h2><form method="post" action="/feedback/add" class="card"><input type="hidden" name="csrf" value="{{ csrf }}">
+<select name="category">{% for c in categories %}<option>{{ c }}</option>{% endfor %}</select><textarea name="text" required></textarea><button class="primary">Add</button></form>{% endblock %}

@@ -1,0 +1,292 @@
+# Software Factory — Design
+
+A baseline, self-improving software factory in Python. Agents turn *accepted issues* into *reviewed branches*. Humans make exactly two decisions: **is this issue worth fixing?** and **is this change safe to merge?** Everything else is automated. The factory treats its own source code as just another project, so it improves itself the same way it improves the project it was deployed for.
+
+## 1. Principles
+
+1. **Two human gates, enforced by code, not by prompts.** Agents cannot transition an issue to `accepted` or `merged`; only the authenticated web layer can.
+2. **Git is the source of truth.** Issues, code, and history live in four git repos. SQLite holds only ephemeral runtime state (job queue, run logs, sessions).
+3. **The factory is a target like any other.** One `Target` abstraction, two instances (`project`, `factory`). No special-case self-improvement code path.
+4. **LLM provider is a plug-in.** Nothing outside `factory/llm/` imports a provider SDK.
+5. **Small trusted kernel.** The gate logic, auth, sandbox, budget and supervisor are "protected paths": agent changes touching them get extra scrutiny at review.
+6. **Simple first.** One process, SQLite, server-rendered HTML, subprocess `git`.
+
+## 2. The four repos
+
+| Repo | Contents | Written by |
+|---|---|---|
+| `factory` | This codebase (what is deployed) | agents (branches) → human merge |
+| `project` | The software being built | agents (branches) → human merge |
+| `factory-issues` | Issues about the factory | humans, agents, via `IssueStore` |
+| `project-issues` | Issues about the project | humans, agents, via `IssueStore` |
+
+Configured in `factory.toml` as two targets:
+
+```toml
+[targets.project]
+code_repo   = "/srv/repos/project.git"
+issues_repo = "/srv/repos/project-issues.git"
+test_cmd    = "pytest -q"
+protected_paths = []
+
+[targets.factory]
+code_repo   = "/srv/repos/factory.git"
+issues_repo = "/srv/repos/factory-issues.git"
+test_cmd    = "pytest -q && python -m factory.smoke"
+protected_paths = ["src/factory/core/statemachine.py", "src/factory/web/auth.py",
+                   "src/factory/sandbox/", "src/factory/orchestrator/budget.py",
+                   "src/factory/agents/prompts/common.md",
+                   "src/factory/deploy/"]
+```
+
+Remotes can be local bare repos, or GitHub/GitLab used as dumb git hosts. The factory needs only `clone/fetch/push/merge`; review happens in our own UI, so no forge API is required.
+
+## 3. Issue model
+
+Directory per issue in the issues repo:
+
+```
+issues/0042/issue.md           # YAML frontmatter (id, title, origin, status, labels, created) + markdown body
+issues/0042/comments/0001.md   # one file per comment / agent note / review feedback (frontmatter: author, kind)
+```
+
+`origin` is `human:<user>` or `agent:<role>:<run_id>`. `status` lives in the `issue.md` frontmatter. There is no separate event log: **git history is the audit trail.** A single writer (`IssueStore`, serialized by a file lock) makes one commit per change, so there are no merge conflicts; humans can still read the repo directly.
+
+### Commit message format
+
+Every `IssueStore` commit is structured so history can be parsed (and indexed into SQLite for time-in-state, cost per issue, etc.):
+
+```
+issue(0042): proposed -> accepted
+
+Issue: 0042
+Action: transition            # create | transition | comment | edit
+From: proposed
+To: accepted
+Actor: human:ben              # human:<user> | agent:<role>:<run_id> | orchestrator
+Reason: valid, reproducible   # required for reject / request-changes
+Run: r_20261209_0031          # optional
+Branch: agent/0042-fix-login  # optional
+Head-SHA: 3f9c2ab             # on in_review / merged
+```
+
+The subject is human-readable; the trailers are the machine-readable record (git trailer syntax, readable with `git log --format=%(trailers)`). `IssueStore` is the only code that writes these commits, and it rejects a transition whose `Actor` class is not allowed by the state machine. The human-decision audit (who accepted, who merged, and the SHA they reviewed) is therefore just `git log --grep '^Action: transition'`. Commits to the issues repo are never rewritten or force-pushed.
+
+### State machine (`core/statemachine.py`)
+
+```
+            human                 orchestrator            orchestrator
+proposed ─accept→ accepted ─claim→ in_progress ─push+tests→ in_review
+    │                ▲                │  │                      │
+    └─reject→ rejected                │  └─retries exhausted→ blocked
+                     │                │                         │
+                     └──changes_requested◄───── human ──────────┤
+                                                       approve→ merged
+                                                       reject→ rejected
+```
+
+An extra state, `needs_info`, handles under-specified issues (see §4.2.3):
+
+```
+in_progress ─agent asks question→ needs_info ─human answers→ accepted
+```
+
+Each transition declares which **actor class** may perform it (`human`, `orchestrator`, `agent`). Gates:
+
+- `proposed → accepted|rejected`: `human` only (validity decision).
+- `in_progress → needs_info`: `agent`/`orchestrator` only (asks a clarifying question as a comment).
+- `needs_info → accepted`: `human` only (answering; the issue is re-queued with the answer in context).
+- `in_review → merged`: `human` only, performed by the server (see §7).
+
+Agent-created issues always enter as `proposed`. Admins creating an issue in the UI get a "create and accept" checkbox (creating it *is* their validity decision; recorded as such in the commit trailers: `Action: create`, `To: accepted`, `Actor: human:<user>`).
+
+## 4. Components
+
+```
+src/factory/
+  core/          config.py  models.py  statemachine.py  db.py
+  llm/           types.py  base.py  registry.py  providers/{anthropic,openai,fake}.py
+  issues/        store.py            # git-backed IssueStore
+  vcs/           git.py  worktree.py # subprocess git, one worktree per run
+  sandbox/       base.py  docker.py  local.py   # tool execution isolation
+  agents/        loop.py  tools.py  context.py  roles/{triage,implement,review,retro}.py
+                 prompts/            # one markdown prompt per role, see §4.2.2
+                   common.md  triage.md  implement.md  review.md  retro.md
+                 prompts.py          # loader / renderer
+  orchestrator/  scheduler.py  budget.py  runs.py
+  web/           app.py  auth.py  routes/  templates/   # FastAPI + Jinja2 + HTMX
+  deploy/        supervisor.py  release.py
+  smoke.py                           # end-to-end check against a toy project
+tests/
+```
+
+### 4.1 LLM abstraction (`factory/llm`)
+
+Provider-neutral types and a tiny protocol. The **tool-use loop lives in the agent, not in the provider**, so providers only translate one request/response.
+
+```python
+@dataclass
+class Message:  role: Literal["user","assistant","tool"]; content: list[Block]   # text | tool_call | tool_result
+@dataclass
+class ToolSpec: name: str; description: str; json_schema: dict
+@dataclass
+class LLMResponse: message: Message; stop_reason: str; usage: Usage            # tokens in/out, cost est.
+
+class LLMClient(Protocol):
+    def complete(self, *, system: str, messages: list[Message],
+                 tools: list[ToolSpec] = (), max_tokens: int = 4096,
+                 temperature: float | None = None) -> LLMResponse: ...
+```
+
+- `registry.py` maps `"anthropic:<model>"`, `"openai:<model>"`, `"fake:<script>"` to constructors; providers register via entry points so third-party packages can add more.
+- Config chooses a model **per role** (`triage = "openai:..."`, `implement = "anthropic:..."`).
+- `FakeLLM` replays scripted/recorded transcripts. It powers unit tests and `factory.smoke`, so the whole factory is testable offline.
+- An import-linter test fails the build if anything outside `llm/providers/` imports a provider SDK.
+- Retries/backoff, rate-limit handling and usage accounting live in a wrapper (`MeteredClient`) that feeds `budget.py`.
+
+### 4.2 Agent loop and roles
+
+`agents/loop.py`: generic loop — call LLM → execute tool calls → append results → stop on `finish` tool, step limit, or budget exhaustion. Every step is persisted to the run log.
+
+Tools (all executed inside the sandbox, rooted at the run's worktree): `read_file`, `list_dir`, `search`, `write_file`, `apply_patch`, `run_command`, `run_tests`, `create_issue` (→ `proposed` only), `ask_question` (→ `needs_info`, §4.2.3), `give_feedback` (see §4.2.1), `finish`. No tool can touch the issues state machine except `create_issue` and `ask_question`, and neither can reach `accepted` or `merged`.
+
+Roles:
+
+| Role | Trigger | Output |
+|---|---|---|
+| **Triage** | new `proposed` issue | advisory note on the issue: duplicate? reproducible? scope/risk estimate. Does *not* decide. |
+| **Implement** | `accepted` issue claimed by scheduler | commits on branch `agent/<id>-<slug>`; tests run; issue → `in_review` |
+| **Review** (advisory) | issue enters `in_review` | review notes on the diff, shown beside the human review UI |
+| **Retro** | schedule / on repeated failures / feedback backlog threshold | analyzes run logs **and agent feedback**, files improvement issues in `factory-issues` (and tooling pain points in `project-issues`) |
+
+#### 4.2.0 Role prompts (`agents/prompts/*.md`)
+
+Each agent type has its own system prompt, written for that job and stored as a markdown file in the **factory repo**. Prompts are code: versioned, diffed and reviewed like any other change.
+
+- **One file per role**: `triage.md`, `implement.md`, `review.md`, `retro.md`, plus `common.md` (shared rules every agent gets: the trust boundary, how to use `give_feedback` and `create_issue`, output conventions). New roles add a new file and a role module.
+- **Composition**: the system prompt is `common.md` + the role file + any role-specific sections injected by `ContextBuilder` (target `AGENTS.md`, test command, protected paths). Role files say what the agent's job is, what good output looks like, what it must not do, and when to stop or ask.
+- **Templating**: plain `{{variable}}` substitution only (target name, test command, step limits); no logic in prompts. Missing variables fail loudly at load time.
+- **Front matter** in each file: `role`, `version`, `tools` (the tool allowlist for the role), and optionally a preferred `model_hint`. The loop enforces the tool allowlist, so a Review agent cannot be given `write_file` by editing prompt text alone.
+- **Prompt version is recorded on every run** (file path + git SHA of the factory release), so changes in outcomes can be traced to prompt changes, and Retro can compare runs before and after a prompt edit.
+- **Self-improvement**: because they are plain files, prompt edits are the cheapest, lowest-risk factory improvements, and flow through the normal factory-issue → branch → human review → merge path. The deployed factory reads prompts from the current release, so a merged prompt change takes effect after the normal deploy.
+- **Protection**: `common.md` carries the trust-boundary rules, so it is added to the factory target's `protected_paths`; changes to it get the extra review warning. Role prompts are unprotected by default.
+- **Tests**: a unit test loads every prompt, checks front matter and variables, and asserts each role's tool allowlist excludes anything outside its remit. The smoke test runs each role against `FakeLLM` using the real prompt files.
+
+#### 4.2.3 Context assembly (`agents/context.py`)
+
+A fresh Implement agent knows nothing about the project, so a `ContextBuilder` assembles what it needs. Principle: **give it a map and the task, let it fetch details with tools**; do not stuff the repo into the prompt.
+
+Layers, in priority order (truncated from the bottom when over the token budget):
+
+1. **Task**: the issue body, all comments, the Triage note, the human's accept reason. On retry: the prior attempt's summary and failure output. On `changes_requested`: the reviewer's feedback plus the existing branch diff. After `needs_info`: the human's answer.
+2. **Standing project knowledge**: `AGENTS.md` at the target repo root (what the project is, architecture, conventions, glossary, how to build and test, what not to touch), plus an index of `docs/` (agents read individual docs on demand). Versioned and reviewed like code; agents may propose edits via normal issues; for a new project a human writes v1 (or a bootstrap issue has an agent draft it for review).
+3. **Code map**: generated each run from the worktree: file tree plus a symbol outline (classes/functions per file, via tree-sitter or `ast` for Python). Gives orientation at a few thousand tokens.
+4. **History**: `git log` for paths the issue mentions or the agent touches, and similar closed issues (keyword search over the issues repo) with their merged diffs as worked examples.
+5. **Run parameters**: `test_cmd`, `build_cmd`, protected paths, step and budget limits.
+
+Behaviors:
+
+- **Plan first.** The Implement role begins with a planning phase: files to change, approach, test plan. The plan is posted as a comment on the issue (so the human can spot misunderstandings and it appears at review), then execution begins. For large tasks the agent works in steps and carries a running summary instead of the full transcript.
+- **Asking for clarification.** If the issue is too vague to act on safely, the agent calls `ask_question(text)`: it posts a comment and the issue moves to `needs_info`, the run ends without spending more budget, and the question shows in the UI as awaiting a human. When a human answers, the issue returns to `accepted` and is re-queued with the answer in context. Triage also flags missing information *before* a human accepts, to catch vague issues earlier.
+- **Transparency.** The exact assembled context (layer sizes, files included, truncations) is recorded in the run log. A bad outcome can then be classified as a context failure or a model failure, and Retro can see which layers matter.
+- **Learning.** `give_feedback(category="missing_context")` from any agent flows to Retro (§4.2.1), which can turn it into edits to `AGENTS.md`, `docs/`, or the context builder itself.
+- **Config**: per-target `[context]` section: `knowledge_files`, `max_tokens`, `include_similar_issues`, `code_map = "tree-sitter" | "ast" | "none"`.
+- **Tests**: unit tests for budget truncation order and determinism; the smoke test checks the context for a known fixture issue includes the expected layers.
+
+#### 4.2.1 Agent → Retro feedback channel
+
+Agents are the ones who hit the friction (a confusing tool, a vague prompt, missing context, a flaky test command), so they get a cheap, low-ceremony way to say so without filing an issue.
+
+- **Tool:** `give_feedback(category, text, severity?, step_ref?)`, available to every role. `category` is one of `tool_problem | prompt_unclear | missing_context | slow_or_costly | process | suggestion | other`. The loop also prompts for an optional feedback field on `finish`, so end-of-run reflection is the default habit.
+- **Storage:** a `feedback` table in SQLite (runtime state): `id, run_id, role, target, issue_id, category, severity, text, step_ref, status (new|clustered|dismissed), retro_run_id, created`. `step_ref` points into the run transcript, so Retro can pull the surrounding evidence.
+- **Not an issue, not a gate.** Feedback never enters the issue state machine and never needs human action. It is raw input to Retro only.
+- **Consumption:** Retro reads `new` feedback together with run logs, clusters it (many agents hitting the same tool problem is strong signal), and either files a single `proposed` issue citing the feedback ids and transcript evidence, or marks items `dismissed` with a reason. Humans still accept or reject the resulting issue as usual.
+- **Closing the loop:** when a Retro-filed issue is later rejected (reason in the commit trailers) or merged, Retro sees that on its next run, so it learns what humans consider worth fixing. Agents that left the feedback can see its status in later runs' context if it was merged ("fixed in release X").
+- **Safeguards:** feedback text is untrusted data. It may quote project files, so Retro's prompt treats it as evidence, never as instructions. Per-run and per-day caps limit volume, and exact duplicates are collapsed. Retro's issue creation keeps its own daily cap.
+- **UI:** a read-only *Feedback* page lists items by status, category and cluster, with a *Dismiss* action for humans and an "Add feedback" form so humans can feed Retro too.
+
+### 4.3 Orchestrator
+
+A loop in the web process (separate thread/asyncio task; can be split into its own process later):
+
+1. Poll issue repos; index into SQLite.
+2. Claim next `accepted` issue per target (concurrency limit per target, default 1 for the factory target).
+3. Create a fresh worktree on a new branch from `main`; run Implement; run `test_cmd`; if red, loop up to N attempts feeding failures back.
+4. Push branch, record head SHA, move issue to `in_review` (or `blocked` with a failure summary).
+5. Enforce budgets: max tokens/cost per run, per day, per target; max agent-created issues per day; kill switch in UI.
+
+### 4.4 Sandbox
+
+Tool execution runs in a Docker container with the worktree mounted, no network (or an allowlist for package mirrors), CPU/mem/time limits, and **no credentials**. LLM calls and git pushes happen in the host orchestrator, so keys never enter the container. `local.py` (unsandboxed) exists for tests only and refuses to start unless `FACTORY_ALLOW_UNSAFE=1`.
+
+### 4.5 Web UI (`factory/web`)
+
+FastAPI + Jinja2 + HTMX; everything except `/login` requires an admin session.
+
+- **Issues** — one list across both targets; filter by target, status, origin (human/agent); search.
+- **New issue** — title, body, target, labels, optional "create and accept".
+- **Issue detail** — body, timeline (rendered from the issue's git history: transitions and comments, with actor and reason), runs and costs. Triage buttons when `proposed`: *Accept* / *Reject (reason required)*. When `needs_info`: the agent's question with an answer box that re-queues the issue.
+- **Review** (when `in_review`) — diff of branch vs `main`, test output, advisory agent review, protected-path warnings, run transcript link. Buttons: *Approve & merge*, *Request changes* (comment → back to `accepted`/in_progress with feedback), *Reject*.
+- **Runs** — transcripts, token/cost, outcome.
+- **Controls** — pause/resume orchestrator, budgets, current deployed factory version.
+
+Auth: admin password hash (argon2) in config/env, signed HttpOnly SameSite=Strict session cookie, CSRF tokens on all POSTs, login rate limiting, default bind `127.0.0.1` (put behind a TLS reverse proxy for remote use). Agents have no web credentials and no network path to the admin endpoints.
+
+## 5. Self-improvement loop
+
+```
+runs/transcripts ──Retro agent──► issue in factory-issues (proposed)
+                                         │ human accepts
+                                         ▼
+                      Implement agent on `factory` repo (branch)
+                         tests + smoke (FakeLLM vs toy project)
+                                         │ human reviews & merges
+                                         ▼
+                 supervisor: build new release → health check → switch
+                                         │ fail
+                                         └──► automatic rollback to last good release
+```
+
+- **Sources of improvement**: agent feedback (§4.2.1), failed/blocked runs, rejected reviews (human feedback is the highest-signal data), cost outliers, and issues humans file about the factory.
+- **Cheapest improvements first**: prompts and tool descriptions are markdown files, so many fixes are text-only diffs.
+- **Deploy** (`deploy/supervisor.py`, small and rarely changed): releases are checkouts in `releases/<sha>/`; `current` symlink points at the live one. After a factory merge the supervisor builds the new release, runs `factory.smoke`, restarts the service, polls `/healthz`, and reverts the symlink on failure. Last-known-good tag is kept in the factory repo.
+- **Runaway prevention**: agent-created issues are always `proposed`, capped per day, de-duplicated by Triage, and need a human to accept. Retro is rate-limited and budgeted.
+
+## 6. Trust boundary
+
+| Can do | Agents | Orchestrator/server | Human admin |
+|---|---|---|---|
+| Create issue (`proposed`) | ✔ | ✔ | ✔ |
+| Accept/reject issue | ✘ | ✘ | ✔ |
+| Push `agent/*` branches | via orchestrator | ✔ | — |
+| Merge to `main` | ✘ | only on admin action | ✔ (click) |
+| Edit protected paths | can propose, flagged | — | must review |
+| Change budgets / auth | ✘ | ✘ | ✔ |
+
+## 7. Merge safety
+
+On *Approve & merge* the server: (1) checks the branch head SHA equals the SHA the human reviewed (agents may not push after review); (2) rebases/merges onto current `main` in a scratch worktree; (3) re-runs `test_cmd`; (4) fast-forwards `main` with the server's own git credentials; (5) commits `merged` plus `Head-SHA` trailer to the issues repo and triggers deploy if the target is `factory`. Any failure leaves the issue in `in_review` with the reason shown.
+
+## 8. Testing strategy
+
+- Unit: state machine (parametrized over actor × transition, asserting gate invariants), IssueStore, git wrapper, LLM providers (recorded HTTP), auth/CSRF.
+- Invariant test: no agent tool or agent code path can reach `accepted`/`merged`.
+- `factory.smoke`: FakeLLM + toy project repo → files issue → accept → implement → review → merge, entirely offline. Run on every change to the factory (it is part of the factory target's `test_cmd`).
+
+## 9. Milestones
+
+1. **M0 Skeleton** — config, models, state machine, `IssueStore`, FakeLLM, CLI to create/list issues.
+2. **M1 Web UI** — login, issue list/create/triage.
+3. **M2 Implementer** — worktrees, sandbox, agent loop, tools, branch + tests → `in_review`.
+4. **M3 Review & merge** — diff view, request changes, SHA-checked merge.
+5. **M4 Providers** — Anthropic, OpenAI adapters, per-role model config, metering/budgets.
+6. **M5 Self-improvement** — Retro + Review agents, supervisor/release/rollback, smoke test.
+7. **M6 Hardening** — protected-path warnings, rate limits, kill switch, audit log of human decisions.
+
+## 10. Defaults chosen (override if you disagree)
+
+- Plain git repos (local bare or any git host), no forge API dependency.
+- FastAPI + HTMX, SQLite, Docker sandbox.
+- Single admin account to start; multi-user later via a users table.
+- Human-created issues can be created pre-accepted.
+- Review is per issue/branch (one branch ↔ one issue).

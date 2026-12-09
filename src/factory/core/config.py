@@ -1,0 +1,182 @@
+"""Configuration loading (factory.toml)."""
+from __future__ import annotations
+
+import math
+import os
+import tomllib
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+
+ROLES = ("triage", "implement", "review", "retro")
+
+
+@dataclass
+class ContextConfig:
+    knowledge_files: list[str] = field(default_factory=lambda: ["AGENTS.md"])
+    max_tokens: int = 12000
+    include_similar_issues: bool = True
+    code_map: str = "ast"  # "ast" | "none"
+
+
+@dataclass
+class TargetConfig:
+    name: str = ""
+    code_repo: str = ""
+    issues_repo: str = ""
+    test_cmd: str = "true"
+    build_cmd: str = ""
+    protected_paths: list[str] = field(default_factory=list)
+    main_branch: str = "main"
+    concurrency: int = 2
+    is_factory: bool = False
+    context: ContextConfig = field(default_factory=ContextConfig)
+
+
+@dataclass
+class ServerConfig:
+    host: str = "127.0.0.1"
+    port: int = 8000
+    data_dir: str = "data"
+    admin_user: str = "admin"
+    admin_password_hash: str = ""
+    secret_key: str = ""
+
+
+@dataclass
+class BudgetConfig:
+    max_cost_per_run: float = 2.0
+    max_cost_per_issue: float = 10.0       # across all runs (attempts, re-queues, reviews) of one issue
+    max_tokens_per_run: int = 2_000_000
+    max_cost_per_day: float = 20.0
+    max_cost_per_day_per_target: float = 15.0
+    max_agent_issues_per_day: int = 10
+    max_feedback_per_run: int = 5
+    max_feedback_per_day: int = 50
+
+
+def budget_value(name: str, value, kind: type) -> float | int:
+    """Validate one budget limit. Rejects NaN and infinity (NaN compares false with everything, which would
+    silently switch the limit off), negatives, and fractions for count limits. Raises ValueError."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name}: not a number: {value!r}") from None
+    if not math.isfinite(v):
+        raise ValueError(f"{name}: must be a finite number, got {value!r}")
+    if v < 0:
+        raise ValueError(f"{name}: must be >= 0, got {value!r}")
+    if kind is int:
+        if v != int(v):
+            raise ValueError(f"{name}: must be a whole number, got {value!r}")
+        return int(v)
+    return v
+
+
+def price_value(spec: str, value) -> list[float]:
+    """[input, output] or [input, output, cache_read, cache_write], USD per million tokens."""
+    if not isinstance(value, (list, tuple)) or len(value) not in (2, 4):
+        raise ValueError(f"prices.{spec}: expected [input, output] or [input, output, cache_read, cache_write]")
+    return [budget_value(f"prices.{spec}", v, float) for v in value]
+
+
+@dataclass
+class OrchestratorConfig:
+    poll_seconds: float = 5.0
+    workers: int = 4
+    max_attempts: int = 3
+    max_steps: int = 60
+    retro_interval_hours: float = 24.0
+    retro_feedback_threshold: int = 10
+    retro_failure_threshold: int = 3
+
+
+@dataclass
+class SandboxConfig:
+    kind: str = "docker"  # "docker" | "local" (tests only)
+    image: str = "python:3.12-slim"
+    memory: str = "2g"
+    cpus: str = "2"
+    timeout: int = 600
+    network: str = "none"
+
+
+@dataclass
+class DeployConfig:
+    enabled: bool = False
+    releases_dir: str = "releases"
+    build_cmd: str = "python3 -m venv .venv && .venv/bin/pip install -q -e ."
+    smoke_cmd: str = ".venv/bin/python -m factory.smoke"
+    serve_cmd: str = ".venv/bin/python -m factory.cli serve"
+    health_url: str = "http://127.0.0.1:8000/healthz"
+    health_timeout: float = 60.0
+
+
+@dataclass
+class Config:
+    server: ServerConfig = field(default_factory=ServerConfig)
+    models: dict[str, str] = field(default_factory=dict)
+    budget: BudgetConfig = field(default_factory=BudgetConfig)
+    orchestrator: OrchestratorConfig = field(default_factory=OrchestratorConfig)
+    sandbox: SandboxConfig = field(default_factory=SandboxConfig)
+    deploy: DeployConfig = field(default_factory=DeployConfig)
+    targets: dict[str, TargetConfig] = field(default_factory=dict)
+    prices: dict[str, list[float]] = field(default_factory=dict)  # "provider:model" -> USD per 1M tokens
+    base_dir: Path = field(default_factory=Path.cwd)
+
+    @property
+    def data_dir(self) -> Path:
+        p = Path(self.server.data_dir)
+        return p if p.is_absolute() else self.base_dir / p
+
+    @property
+    def factory_target(self) -> str:
+        for t in self.targets.values():
+            if t.is_factory:
+                return t.name
+        return next(iter(self.targets))
+
+    def model_for(self, role: str) -> str:
+        return self.models.get(role) or "anthropic:claude-sonnet-5-5"
+
+
+def _build(cls, data: dict):
+    known = {f.name for f in fields(cls)}
+    unknown = set(data) - known
+    if unknown:
+        raise ValueError(f"unknown config keys for {cls.__name__}: {sorted(unknown)}")
+    return cls(**data)
+
+
+def from_dict(raw: dict, base_dir: Path | None = None) -> Config:
+    raw = dict(raw)
+    cfg = Config(base_dir=base_dir or Path.cwd())
+    cfg.server = _build(ServerConfig, raw.get("server", {}))
+    cfg.models = dict(raw.get("models", {}))
+    cfg.budget = _build(BudgetConfig, raw.get("budget", {}))
+    for f in fields(BudgetConfig):
+        setattr(cfg.budget, f.name, budget_value(f"budget.{f.name}", getattr(cfg.budget, f.name), type(f.default)))
+    cfg.prices = {spec: price_value(spec, v) for spec, v in raw.get("prices", {}).items()}
+    cfg.orchestrator = _build(OrchestratorConfig, raw.get("orchestrator", {}))
+    cfg.sandbox = _build(SandboxConfig, raw.get("sandbox", {}))
+    cfg.deploy = _build(DeployConfig, raw.get("deploy", {}))
+    for name, t in raw.get("targets", {}).items():
+        t = dict(t)
+        ctx = _build(ContextConfig, t.pop("context", {}))
+        t.setdefault("is_factory", name == "factory")
+        t.setdefault("concurrency", 1 if t["is_factory"] else 2)
+        tc = _build(TargetConfig, {**t, "name": name})
+        tc.context = ctx
+        cfg.targets[name] = tc
+    if not cfg.targets:
+        raise ValueError("config defines no targets")
+    cfg.server.admin_password_hash = os.environ.get(
+        "FACTORY_ADMIN_PASSWORD_HASH", cfg.server.admin_password_hash)
+    cfg.server.secret_key = os.environ.get("FACTORY_SECRET_KEY", cfg.server.secret_key)
+    return cfg
+
+
+def load_config(path: str | Path) -> Config:
+    path = Path(path).resolve()
+    with open(path, "rb") as f:
+        raw = tomllib.load(f)
+    return from_dict(raw, base_dir=path.parent)

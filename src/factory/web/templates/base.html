@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>{% block title %}Software Factory{% endblock %}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="https://unpkg.com/htmx.org@2.0.4" defer></script>
+<style>
+ :root{--bg:#fafafa;--fg:#1c1c1e;--mut:#6b6b70;--line:#e2e2e6;--acc:#2f5fd0;--bad:#c0392b;--ok:#1e8e4e;--warn:#b7791f;--card:#fff}
+ @media (prefers-color-scheme:dark){:root{--bg:#141416;--fg:#ececf0;--mut:#9a9aa2;--line:#2c2c31;--acc:#7da2ff;--card:#1c1c20;--bad:#ff7b6b;--ok:#4fd18b;--warn:#e6b450}}
+ body{font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--fg);margin:0}
+ nav{display:flex;gap:1rem;padding:.7rem 1rem;border-bottom:1px solid var(--line);background:var(--card);flex-wrap:wrap;align-items:center}
+ nav a{color:var(--fg);text-decoration:none;font-weight:500} nav .sp{flex:1}
+ main{max-width:1000px;margin:0 auto;padding:1rem}
+ a{color:var(--acc)} table{width:100%;border-collapse:collapse} td,th{padding:.4rem .5rem;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+ .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:.8rem 1rem;margin:.8rem 0}
+ .tag{display:inline-block;padding:0 .5rem;border-radius:99px;border:1px solid var(--line);font-size:12px;color:var(--mut)}
+ .bad{color:var(--bad)} .ok{color:var(--ok)} .warn{color:var(--warn)} .mut{color:var(--mut)}
+ input,select,textarea,button{font:inherit;padding:.35rem .5rem;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg)}
+ textarea{width:100%;box-sizing:border-box;min-height:6rem} button{cursor:pointer} button.primary{background:var(--acc);color:#fff;border-color:var(--acc)} button.danger{color:var(--bad)}
+ pre{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:.6rem;overflow:auto;font-size:13px;white-space:pre-wrap;word-break:break-word}
+ .diff .add{color:var(--ok)} .diff .del{color:var(--bad)} .diff .hunk{color:var(--acc)}
+ form.inline{display:inline} .flash{padding:.5rem .8rem;border-radius:6px;margin:.5rem 0;border:1px solid var(--line)}
+</style></head><body>
+{% if session %}<nav><strong>Software Factory</strong><a href="/">Issues</a><a href="/issues/new">New issue</a><a href="/runs">Runs</a><a href="/feedback">Feedback</a><a href="/controls">Controls</a><span class="sp"></span>
+<span class="mut">{{ session.user }}</span><form method="post" action="/logout" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Log out</button></form></nav>{% endif %}
+<main>{% block body %}{% endblock %}</main></body></html>

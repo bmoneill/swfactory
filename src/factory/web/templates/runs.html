@@ -1,0 +1,3 @@
+{% extends "base.html" %}{% block body %}<h1>Runs</h1>
+<table><tr><th>Run</th><th>Target</th><th>Issue</th><th>Role</th><th>Outcome</th><th>Tokens</th><th>Cost</th></tr>
+{% for r in runs %}<tr><td><a href="/runs/{{ r.id }}">{{ r.id }}</a></td><td>{{ r.target }}</td><td>{{ r.issue_id }}</td><td>{{ r.role }}</td><td>{{ r.outcome or r.status }}</td><td>{{ r.tokens_in + r.tokens_out }}</td><td>${{ '%.2f' % r.cost }}</td></tr>{% endfor %}</table>{% endblock %}

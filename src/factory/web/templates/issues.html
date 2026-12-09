@@ -1,0 +1,11 @@
+{% extends "base.html" %}{% block body %}
+<h1>Issues</h1>
+<form method="get" class="card">
+ <select name="target"><option value="">all targets</option>{% for t in targets %}<option {{ 'selected' if f.target==t }}>{{ t }}</option>{% endfor %}</select>
+ <select name="status"><option value="">any status</option>{% for s in statuses %}<option {{ 'selected' if f.status==s }}>{{ s }}</option>{% endfor %}</select>
+ <select name="origin"><option value="">any origin</option><option {{ 'selected' if f.origin=='human' }}>human</option><option {{ 'selected' if f.origin=='agent' }}>agent</option></select>
+ <input name="q" value="{{ f.q }}" placeholder="search"><button>Filter</button></form>
+<table><tr><th>#</th><th>Target</th><th>Title</th><th>Status</th><th>Origin</th><th>Cost</th></tr>
+{% for i in issues %}<tr><td><a href="/issues/{{ i.target }}/{{ i.id }}">{{ i.id }}</a></td><td>{{ i.target }}</td><td>{{ i.title }}</td>
+<td><span class="tag">{{ i.status.value }}</span></td><td class="mut">{{ i.origin }}</td><td class="mut">${{ '%.2f' % costs[(i.target,i.id)] }}</td></tr>
+{% else %}<tr><td colspan="6" class="mut">No issues.</td></tr>{% endfor %}</table>{% endblock %}

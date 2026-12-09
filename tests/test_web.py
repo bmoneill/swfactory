@@ -1,0 +1,95 @@
+import re
+
+import pytest
+from fastapi.testclient import TestClient
+
+from factory.core.config import from_dict
+from factory.core.models import Status
+from factory.runtime import Factory, bootstrap_repos
+from factory.web.app import create_app
+from factory.web.auth import hash_password
+
+
+@pytest.fixture
+def client(tmp_path):
+    cfg = from_dict({"server": {"data_dir": str(tmp_path / "d"), "admin_password_hash": hash_password("pw")},
+                     "sandbox": {"kind": "local"},
+                     "targets": {"project": {"code_repo": str(tmp_path / "c.git"), "issues_repo": str(tmp_path / "i.git")}}},
+                    base_dir=tmp_path)
+    bootstrap_repos(cfg)
+    fx = Factory(cfg)
+    c = TestClient(create_app(fx), follow_redirects=False)
+    c.fx = fx
+    return c
+
+
+def token(html):
+    return re.search(r'name="csrf" value="([^"]+)"', html).group(1)
+
+
+def login(c, pw="pw"):
+    t = token(c.get("/login").text)
+    return c.post("/login", data={"username": "admin", "password": pw, "csrf": t})
+
+
+def test_requires_login(client):
+    for path in ("/", "/runs", "/feedback", "/controls", "/issues/new"):
+        r = client.get(path)
+        assert r.status_code == 303 and r.headers["location"] == "/login"
+    assert client.get("/healthz").status_code == 200
+
+
+def test_login_flow_and_cookie_flags(client):
+    assert login(client, "wrong").headers["location"].startswith("/login")
+    r = login(client)
+    assert r.headers["location"] == "/"
+    cookie = r.headers["set-cookie"].lower()
+    assert "httponly" in cookie and "samesite=strict" in cookie
+    assert client.get("/").status_code == 200
+
+
+def test_login_rate_limit(client):
+    for _ in range(5):
+        login(client, "bad")
+    assert login(client).status_code == 429
+
+
+def test_csrf_required_on_post(client):
+    login(client)
+    r = client.post("/issues/new", data={"target": "project", "title": "x", "body": "y"})
+    assert r.status_code == 403
+    assert client.fx.stores["project"].list() == []
+
+
+def test_accept_flow_and_gate(client):
+    login(client)
+    csrf = token(client.get("/issues/new").text)
+    r = client.post("/issues/new", data={"target": "project", "title": "Bug", "body": "b", "csrf": csrf})
+    assert r.headers["location"] == "/issues/project/0001"
+    assert client.fx.stores["project"].get("0001").status == Status.PROPOSED
+    assert "Bug" in client.get("/").text
+    r = client.post("/issues/project/0001/accept", data={"csrf": csrf})
+    assert client.fx.stores["project"].get("0001").status == Status.ACCEPTED
+    h = client.fx.stores["project"].history("0001")[-1]["trailers"]
+    assert h["Actor"] == "human:admin" and h["To"] == "accepted"
+
+
+def test_reject_requires_reason(client):
+    login(client)
+    csrf = token(client.get("/issues/new").text)
+    client.post("/issues/new", data={"target": "project", "title": "Bug", "body": "b", "csrf": csrf})
+    client.post("/issues/project/0001/reject", data={"csrf": csrf, "reason": ""})
+    assert client.fx.stores["project"].get("0001").status == Status.PROPOSED
+    client.post("/issues/project/0001/reject", data={"csrf": csrf, "reason": "dup"})
+    assert client.fx.stores["project"].get("0001").status == Status.REJECTED
+
+
+def test_create_and_accept_checkbox_and_pause(client):
+    login(client)
+    csrf = token(client.get("/issues/new").text)
+    client.post("/issues/new", data={"target": "project", "title": "T", "body": "b", "accept": "1", "csrf": csrf})
+    assert client.fx.stores["project"].get("0001").status == Status.ACCEPTED
+    client.post("/controls/pause", data={"csrf": csrf, "paused": "1"})
+    assert client.fx.budget.paused
+    client.post("/controls/budget", data={"csrf": csrf, "max_cost_per_day": "3"})
+    assert client.fx.budget.limit("max_cost_per_day") == 3.0

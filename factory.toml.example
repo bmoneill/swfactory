@@ -1,0 +1,54 @@
+# Copy to factory.toml. Set FACTORY_ADMIN_PASSWORD_HASH (from `factory hash-password`) in the environment,
+# plus ANTHROPIC_API_KEY / OPENAI_API_KEY for the providers you use. Keys never enter the sandbox.
+
+[server]
+host = "127.0.0.1"          # put a TLS reverse proxy in front for remote use
+port = 8000
+data_dir = "data"
+admin_user = "admin"
+
+[models]                     # provider:model per role; "fake:<script>" for offline runs
+triage    = "anthropic:claude-haiku-5-5"
+implement = "anthropic:claude-sonnet-5-5"
+review    = "anthropic:claude-sonnet-5-5"
+retro     = "anthropic:claude-sonnet-5-5"
+
+[budget]
+max_cost_per_run = 2.0
+max_cost_per_issue = 10.0          # all runs of one issue: attempts, re-queues, reviews
+max_cost_per_day = 20.0
+max_cost_per_day_per_target = 15.0
+max_agent_issues_per_day = 10
+
+[prices]                     # optional: USD per 1M tokens, overrides the built-in table for a model
+# "anthropic:claude-sonnet-5-5" = [2.0, 10.0]              # [input, output]
+# "openai:my-model" = [1.0, 4.0, 0.1, 1.25]               # [input, output, cache_read, cache_write]
+
+[orchestrator]
+max_attempts = 3
+max_steps = 60
+retro_interval_hours = 24
+
+[sandbox]
+kind = "docker"             # "local" is unsandboxed and refuses to run without FACTORY_ALLOW_UNSAFE=1
+image = "python:3.12-slim"
+network = "none"
+
+[deploy]
+enabled = true
+releases_dir = "releases"
+health_url = "http://127.0.0.1:8000/healthz"
+
+[targets.project]
+code_repo   = "/srv/repos/project.git"
+issues_repo = "/srv/repos/project-issues.git"
+test_cmd    = "pytest -q"
+protected_paths = []
+
+[targets.factory]
+code_repo   = "/srv/repos/factory.git"
+issues_repo = "/srv/repos/factory-issues.git"
+test_cmd    = "pytest -q && python -m factory.smoke"
+protected_paths = ["src/factory/core/statemachine.py", "src/factory/web/auth.py",
+                   "src/factory/sandbox/", "src/factory/orchestrator/budget.py",
+                   "src/factory/agents/prompts/common.md", "src/factory/deploy/"]

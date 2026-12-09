@@ -1,0 +1,43 @@
+"""Shared plumbing for running one agent role: prompt -> run record -> loop."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from ...core.models import agent
+from ...agents.context import Context
+from ...agents.loop import AgentResult, run_agent
+from ...agents.prompts import render
+from ...agents.tools import ToolContext
+
+
+@dataclass
+class RoleOutcome:
+    run_id: str
+    result: AgentResult
+
+
+def execute_role(fx, *, role: str, target: str, issue_id: str | None, root: Path | None, context: Context,
+                 branch: str = "", allowed_targets: tuple[str, ...] = ()) -> RoleOutcome:
+    t = fx.cfg.targets[target]
+    o = fx.cfg.orchestrator
+    variables = {"target": target, "test_cmd": t.test_cmd, "max_steps": o.max_steps,
+                 "protected_paths": ", ".join(t.protected_paths) or "none"}
+    prompt = render(role, variables, context.system_sections)
+    run_id = fx.db.create_run(target=target, issue_id=issue_id or "", role=role, model=fx.cfg.model_for(role),
+                              prompt_path=prompt.path, prompt_version=prompt.version,
+                              release_sha=fx.release, branch=branch)
+    idx = [0]
+
+    def record(kind, payload):
+        idx[0] += 1
+        fx.db.add_step(run_id, idx[0], kind, payload)
+
+    record("context", context.report)
+    record("system", {"prompt": prompt.path, "version": prompt.version, "text": prompt.system})
+    ctx = ToolContext(fx=fx, target=target, role=role, run_id=run_id, actor=agent(role, run_id),
+                      issue_id=issue_id, sandbox=fx.sandbox(root) if root else None, test_cmd=t.test_cmd,
+                      allowed_targets=allowed_targets or (target,))
+    result = run_agent(llm=fx.llm(role, target, run_id), system=prompt.system, user_message=context.user_message,
+                       allowed=prompt.tools, ctx=ctx, max_steps=o.max_steps, record=record)
+    return RoleOutcome(run_id, result)

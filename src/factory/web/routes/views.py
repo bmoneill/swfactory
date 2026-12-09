@@ -1,0 +1,325 @@
+from __future__ import annotations
+
+import secrets
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
+
+from ...core.config import ROLES
+from ...core.models import Status, human
+from ...core.statemachine import OPEN_STATES, TransitionError
+from ...orchestrator.budget import LIMITS
+from ...orchestrator.merge import MergeError, merge_issue
+from ..auth import PRE_CSRF_COOKIE, SESSION_COOKIE, check_csrf, require_user
+
+router = APIRouter()
+
+
+def render(request: Request, name: str, session: dict | None = None, status_code: int = 200, **ctx):
+    ctx.update(session=session, csrf=(session or {}).get("csrf", ""), fx=request.app.state.fx)
+    return request.app.state.templates.TemplateResponse(request, name, ctx, status_code=status_code)
+
+
+async def form(request: Request, session: dict) -> dict:
+    f = await request.form()
+    check_csrf(session, f.get("csrf"))
+    return dict(f)
+
+
+def protected_hits(files: list[str], protected: list[str]) -> list[str]:
+    hits = []
+    for f in files:
+        for p in protected:
+            if f == p or (p.endswith("/") and f.startswith(p)) or f.startswith(p.rstrip("/") + "/"):
+                hits.append(f)
+                break
+    return hits
+
+
+def get_issue(request: Request, target: str, iid: str):
+    fx = request.app.state.fx
+    if target not in fx.stores:
+        raise HTTPException(404, "unknown target")
+    try:
+        return fx.stores[target].get(iid)
+    except KeyError:
+        raise HTTPException(404, "no such issue")
+
+
+def back(target: str, iid: str, msg: str = "", err: str = ""):
+    from urllib.parse import quote
+    q = (f"?msg={quote(msg)}" if msg else "") + (f"?err={quote(err)}" if err else "")
+    return RedirectResponse(f"/issues/{target}/{iid}{q}", status_code=303)
+
+
+# ---------------------------------------------------------------- auth
+@router.get("/login", response_class=HTMLResponse)
+def login_page(request: Request):
+    tok = secrets.token_urlsafe(24)
+    resp = render(request, "login.html", None, pre_csrf=tok, error=request.query_params.get("error", ""))
+    resp.set_cookie(PRE_CSRF_COOKIE, tok, httponly=True, samesite="strict", max_age=900)
+    return resp
+
+
+@router.post("/login")
+async def login(request: Request):
+    auth = request.app.state.auth
+    f = await request.form()
+    ip = request.client.host if request.client else "?"
+    if auth.limiter.blocked(ip):
+        return render(request, "login.html", None, 429, pre_csrf="", error="Too many attempts; try later.")
+    pre = request.cookies.get(PRE_CSRF_COOKIE, "")
+    if not pre or not secrets.compare_digest(pre, str(f.get("csrf", ""))):
+        raise HTTPException(403, "bad CSRF token")
+    user = str(f.get("username", ""))
+    if not auth.login(user, str(f.get("password", ""))):
+        auth.limiter.fail(ip)
+        return RedirectResponse("/login?error=Invalid+credentials", status_code=303)
+    auth.limiter.reset(ip)
+    resp = RedirectResponse("/", status_code=303)
+    auth.set_cookie(resp, auth.new_session(user))
+    resp.delete_cookie(PRE_CSRF_COOKIE)
+    return resp
+
+
+@router.post("/logout")
+async def logout(request: Request, session=Depends(require_user)):
+    await form(request, session)
+    resp = RedirectResponse("/login", status_code=303)
+    resp.delete_cookie(SESSION_COOKIE)
+    return resp
+
+
+# ---------------------------------------------------------------- issues
+@router.get("/", response_class=HTMLResponse)
+def issues_list(request: Request, session=Depends(require_user), target: str = "", status: str = "",
+                origin: str = "", q: str = ""):
+    fx = request.app.state.fx
+    rows = []
+    for name, store in fx.stores.items():
+        if target and name != target:
+            continue
+        for i in store.list():
+            if status and i.status.value != status:
+                continue
+            if origin == "human" and i.is_agent_origin or origin == "agent" and not i.is_agent_origin:
+                continue
+            if q and q.lower() not in (i.title + " " + i.body).lower():
+                continue
+            rows.append(i)
+    rows.sort(key=lambda i: (i.created, i.id), reverse=True)
+    return render(request, "issues.html", session, issues=rows, statuses=[s.value for s in Status],
+                  targets=list(fx.stores), f={"target": target, "status": status, "origin": origin, "q": q},
+                  costs={(i.target, i.id): fx.db.issue_cost(i.target, i.id) for i in rows})
+
+
+@router.get("/issues/new", response_class=HTMLResponse)
+def new_issue_page(request: Request, session=Depends(require_user)):
+    return render(request, "issue_new.html", session, targets=list(request.app.state.fx.stores))
+
+
+@router.post("/issues/new")
+async def new_issue(request: Request, session=Depends(require_user)):
+    fx = request.app.state.fx
+    f = await form(request, session)
+    target = f.get("target", "")
+    if target not in fx.stores:
+        raise HTTPException(400, "unknown target")
+    status = Status.ACCEPTED if f.get("accept") else Status.PROPOSED
+    labels = [l.strip() for l in f.get("labels", "").split(",") if l.strip()]
+    try:
+        issue = fx.stores[target].create(title=f.get("title", ""), body=f.get("body", ""),
+                                         actor=human(session["user"]), labels=labels, status=status)
+    except (ValueError, TransitionError) as e:
+        raise HTTPException(400, str(e))
+    return RedirectResponse(f"/issues/{target}/{issue.id}", status_code=303)
+
+
+@router.get("/issues/{target}/{iid}", response_class=HTMLResponse)
+def issue_detail(request: Request, target: str, iid: str, session=Depends(require_user)):
+    fx = request.app.state.fx
+    issue = get_issue(request, target, iid)
+    store = fx.stores[target]
+    bodies = {c.n: c for c in issue.comments}
+    timeline = []
+    for h in store.history(iid):
+        t = h["trailers"]
+        entry = {"date": h["date"], "actor": t.get("Actor", ""), "action": t.get("Action", ""),
+                 "from": t.get("From", ""), "to": t.get("To", ""), "reason": t.get("Reason", ""),
+                 "run": t.get("Run", ""), "sha": h["sha"][:8], "comment": None}
+        if t.get("Comment"):
+            entry["comment"] = bodies.get(int(t["Comment"]))
+        timeline.append(entry)
+    return render(request, "issue.html", session, issue=issue, timeline=timeline,
+                  runs=fx.db.list_runs(target=target, issue_id=iid), cost=fx.db.issue_cost(target, iid),
+                  msg=request.query_params.get("msg", ""), err=request.query_params.get("err", ""))
+
+
+def _human_transition(request, session, target, iid, to: Status, reason: str = "", comment_kind: str = ""):
+    fx = request.app.state.fx
+    store = fx.stores[target]
+    actor = human(session["user"])
+    try:
+        if reason and comment_kind:
+            store.comment(iid, author=actor, body=reason, kind=comment_kind)
+        store.transition(iid, to, actor=actor, reason=reason)
+    except (TransitionError, KeyError) as e:
+        return back(target, iid, err=str(e))
+    return back(target, iid, msg=f"Issue is now {to.value}")
+
+
+@router.post("/issues/{target}/{iid}/accept")
+async def accept(request: Request, target: str, iid: str, session=Depends(require_user)):
+    f = await form(request, session)
+    issue = get_issue(request, target, iid)
+    to = Status.ACCEPTED
+    return _human_transition(request, session, target, iid, to, f.get("reason", ""),
+                             "decision" if f.get("reason") else "")
+
+
+@router.post("/issues/{target}/{iid}/reject")
+async def reject(request: Request, target: str, iid: str, session=Depends(require_user)):
+    f = await form(request, session)
+    return _human_transition(request, session, target, iid, Status.REJECTED, f.get("reason", ""), "decision")
+
+
+@router.post("/issues/{target}/{iid}/answer")
+async def answer(request: Request, target: str, iid: str, session=Depends(require_user)):
+    f = await form(request, session)
+    issue = get_issue(request, target, iid)
+    if issue.status != Status.NEEDS_INFO or not f.get("answer", "").strip():
+        return back(target, iid, err="nothing to answer")
+    store = request.app.state.fx.stores[target]
+    store.comment(iid, author=human(session["user"]), body=f["answer"], kind="answer")
+    return _human_transition(request, session, target, iid, Status.ACCEPTED)
+
+
+@router.post("/issues/{target}/{iid}/retry")
+async def retry(request: Request, target: str, iid: str, session=Depends(require_user)):
+    """Human re-queues a blocked issue."""
+    await form(request, session)
+    issue = get_issue(request, target, iid)
+    to = Status.CHANGES_REQUESTED if issue.branch else Status.ACCEPTED
+    return _human_transition(request, session, target, iid, to, "retry after block")
+
+
+# ---------------------------------------------------------------- review
+@router.get("/issues/{target}/{iid}/review", response_class=HTMLResponse)
+def review_page(request: Request, target: str, iid: str, session=Depends(require_user)):
+    fx = request.app.state.fx
+    issue = get_issue(request, target, iid)
+    if issue.status != Status.IN_REVIEW:
+        return back(target, iid, err="issue is not in review")
+    repo = fx.repos[target]
+    repo.sync()
+    head = repo.remote_head(issue.branch) or ""
+    files = repo.changed_files(issue.branch) if head else []
+    diff = repo.diff(issue.branch) if head else ""
+    impl_runs = [r for r in fx.db.list_runs(target=target, issue_id=iid, role="implement") if r["head_sha"] == issue.head_sha]
+    return render(request, "review.html", session, issue=issue, diff=diff, files=files, head=head,
+                  stale=head != issue.head_sha,
+                  hits=protected_hits(files, fx.cfg.targets[target].protected_paths),
+                  test_output=(impl_runs[0]["test_output"] if impl_runs else ""),
+                  runs=fx.db.list_runs(target=target, issue_id=iid),
+                  reviews=[c for c in issue.comments if c.kind == "review"],
+                  plans=[c for c in issue.comments if c.kind == "plan"],
+                  err=request.query_params.get("err", ""))
+
+
+@router.post("/issues/{target}/{iid}/merge")
+async def approve(request: Request, target: str, iid: str, session=Depends(require_user)):
+    f = await form(request, session)
+    try:
+        sha = merge_issue(request.app.state.fx, target, iid, f.get("sha", ""), human(session["user"]))
+    except MergeError as e:
+        return RedirectResponse(f"/issues/{target}/{iid}/review?err={_q(str(e)[:400])}", status_code=303)
+    return back(target, iid, msg=f"Merged; main is now {sha[:8]}")
+
+
+def _q(s: str) -> str:
+    from urllib.parse import quote
+    return quote(s)
+
+
+@router.post("/issues/{target}/{iid}/request-changes")
+async def request_changes(request: Request, target: str, iid: str, session=Depends(require_user)):
+    f = await form(request, session)
+    if not f.get("reason", "").strip():
+        return RedirectResponse(f"/issues/{target}/{iid}/review?err=A+reason+is+required", status_code=303)
+    return _human_transition(request, session, target, iid, Status.CHANGES_REQUESTED, f["reason"], "feedback")
+
+
+@router.post("/issues/{target}/{iid}/reject-review")
+async def reject_review(request: Request, target: str, iid: str, session=Depends(require_user)):
+    f = await form(request, session)
+    if not f.get("reason", "").strip():
+        return RedirectResponse(f"/issues/{target}/{iid}/review?err=A+reason+is+required", status_code=303)
+    return _human_transition(request, session, target, iid, Status.REJECTED, f["reason"], "decision")
+
+
+# ---------------------------------------------------------------- runs
+@router.get("/runs", response_class=HTMLResponse)
+def runs_list(request: Request, session=Depends(require_user)):
+    return render(request, "runs.html", session, runs=request.app.state.fx.db.list_runs(limit=200))
+
+
+@router.get("/runs/{run_id}", response_class=HTMLResponse)
+def run_detail(request: Request, run_id: str, session=Depends(require_user)):
+    db = request.app.state.fx.db
+    run = db.get_run(run_id)
+    if not run:
+        raise HTTPException(404)
+    return render(request, "run.html", session, run=run, steps=db.steps(run_id))
+
+
+# ---------------------------------------------------------------- feedback
+@router.get("/feedback", response_class=HTMLResponse)
+def feedback_page(request: Request, session=Depends(require_user), status: str = "", category: str = ""):
+    from ...core.db import FEEDBACK_CATEGORIES
+    items = request.app.state.fx.db.list_feedback(status or None, category or None)
+    return render(request, "feedback.html", session, items=items, categories=FEEDBACK_CATEGORIES,
+                  f={"status": status, "category": category})
+
+
+@router.post("/feedback/add")
+async def feedback_add(request: Request, session=Depends(require_user)):
+    fx = request.app.state.fx
+    f = await form(request, session)
+    if f.get("text", "").strip():
+        fx.db.add_feedback(run_id="", role=human(session["user"]), target=f.get("target") or fx.cfg.factory_target,
+                           issue_id="", category=f.get("category", "other"), text=f["text"])
+    return RedirectResponse("/feedback", status_code=303)
+
+
+@router.post("/feedback/{fid}/dismiss")
+async def feedback_dismiss(request: Request, fid: int, session=Depends(require_user)):
+    f = await form(request, session)
+    request.app.state.fx.db.set_feedback_status([fid], "dismissed", reason=f.get("reason") or "dismissed by human")
+    return RedirectResponse("/feedback", status_code=303)
+
+
+# ---------------------------------------------------------------- controls
+@router.get("/controls", response_class=HTMLResponse)
+def controls(request: Request, session=Depends(require_user)):
+    fx = request.app.state.fx
+    return render(request, "controls.html", session, paused=fx.budget.paused, release=fx.release,
+                  limits={n: fx.budget.limit(n) for n in LIMITS}, cost_today=fx.db.cost_today(),
+                  err=request.query_params.get("err", ""))
+
+
+@router.post("/controls/pause")
+async def pause(request: Request, session=Depends(require_user)):
+    f = await form(request, session)
+    request.app.state.fx.budget.set_paused(f.get("paused") == "1")
+    return RedirectResponse("/controls", status_code=303)
+
+
+@router.post("/controls/budget")
+async def set_budget(request: Request, session=Depends(require_user)):
+    f = await form(request, session)
+    fx = request.app.state.fx
+    try:  # all or nothing: an invalid value (NaN, inf, negative, fractional count) stores none of them
+        fx.budget.set_limits({n: f[n].strip() for n in LIMITS if f.get(n, "").strip()})
+    except ValueError as e:
+        return RedirectResponse(f"/controls?err={_q(str(e))}", status_code=303)
+    return RedirectResponse("/controls", status_code=303)

@@ -1,0 +1,249 @@
+"""SQLite runtime state: runs, steps, usage, feedback, counters, kv. Never the source of truth for issues."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs(
+  id TEXT PRIMARY KEY, target TEXT, issue_id TEXT, role TEXT, model TEXT,
+  status TEXT, outcome TEXT, summary TEXT, branch TEXT, head_sha TEXT,
+  prompt_path TEXT, prompt_version TEXT, release_sha TEXT, test_output TEXT,
+  started TEXT, finished TEXT);
+CREATE TABLE IF NOT EXISTS steps(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, idx INTEGER, kind TEXT,
+  payload TEXT, created TEXT);
+CREATE INDEX IF NOT EXISTS steps_run ON steps(run_id, idx);
+CREATE TABLE IF NOT EXISTS usage(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, target TEXT, day TEXT,
+  tokens_in INTEGER, tokens_out INTEGER, cost REAL, created TEXT);
+CREATE TABLE IF NOT EXISTS feedback(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, role TEXT, target TEXT,
+  issue_id TEXT, category TEXT, severity TEXT, text TEXT, step_ref INTEGER,
+  status TEXT DEFAULT 'new', retro_run_id TEXT, reason TEXT, issue_ref TEXT,
+  created TEXT, day TEXT);
+CREATE TABLE IF NOT EXISTS counters(day TEXT, name TEXT, n INTEGER, PRIMARY KEY(day, name));
+CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT);
+"""
+
+FEEDBACK_CATEGORIES = ("tool_problem", "prompt_unclear", "missing_context",
+                       "slow_or_costly", "process", "suggestion", "other")
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def today() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+class Db:
+    def __init__(self, path: str | Path):
+        self.path = str(path)
+        if self.path != ":memory:":
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._mem = sqlite3.connect(":memory:", check_same_thread=False) if self.path == ":memory:" else None
+        with self._c() as c:
+            c.executescript(SCHEMA)
+
+    @contextmanager
+    def _c(self):
+        with self._lock:
+            conn = self._mem or sqlite3.connect(self.path, timeout=30)
+            conn.row_factory = sqlite3.Row
+            try:
+                if not self._mem:
+                    conn.execute("PRAGMA journal_mode=WAL")
+                yield conn
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                if not self._mem:
+                    conn.close()
+
+    # ---- kv / counters
+    def kv_get(self, key: str, default: str | None = None) -> str | None:
+        with self._c() as c:
+            r = c.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
+        return r["value"] if r else default
+
+    def kv_set(self, key: str, value: str) -> None:
+        with self._c() as c:
+            c.execute("INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                      (key, str(value)))
+
+    def counter(self, name: str) -> int:
+        with self._c() as c:
+            r = c.execute("SELECT n FROM counters WHERE day=? AND name=?", (today(), name)).fetchone()
+        return r["n"] if r else 0
+
+    def incr_if_below(self, name: str, limit: int) -> bool:
+        """Atomically take one unit of today's counter `name` if it is below `limit`."""
+        with self._c() as c:
+            c.execute("INSERT OR IGNORE INTO counters(day,name,n) VALUES(?,?,0)", (today(), name))
+            cur = c.execute("UPDATE counters SET n=n+1 WHERE day=? AND name=? AND n<?", (today(), name, limit))
+            return cur.rowcount == 1
+
+    def incr(self, name: str, by: int = 1) -> int:
+        with self._c() as c:
+            c.execute("INSERT INTO counters(day,name,n) VALUES(?,?,?) "
+                      "ON CONFLICT(day,name) DO UPDATE SET n=n+excluded.n", (today(), name, by))
+        return self.counter(name)
+
+    # ---- runs
+    def create_run(self, *, target, issue_id, role, model, prompt_path="", prompt_version="",
+                   release_sha="", branch="") -> str:
+        day = datetime.now(timezone.utc).strftime("%Y%m%d")
+        with self._c() as c:
+            n = c.execute("SELECT COUNT(*) FROM runs WHERE id LIKE ?", (f"r_{day}_%",)).fetchone()[0] + 1
+            rid = f"r_{day}_{n:04d}"
+            c.execute("INSERT INTO runs(id,target,issue_id,role,model,status,branch,prompt_path,prompt_version,"
+                      "release_sha,started) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                      (rid, target, issue_id, role, model, "running", branch, prompt_path,
+                       str(prompt_version), release_sha, now()))
+        return rid
+
+    def finish_run(self, run_id: str, *, outcome: str, summary: str = "", head_sha: str = "",
+                   test_output: str = "") -> None:
+        with self._c() as c:
+            c.execute("UPDATE runs SET status='done', outcome=?, summary=?, head_sha=?, test_output=?, finished=? "
+                      "WHERE id=?", (outcome, summary, head_sha, test_output, now(), run_id))
+
+    def get_run(self, run_id: str) -> dict | None:
+        with self._c() as c:
+            r = c.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
+        if not r:
+            return None
+        d = dict(r)
+        d.update(self.run_totals(run_id))
+        return d
+
+    def list_runs(self, *, target=None, issue_id=None, role=None, limit=100) -> list[dict]:
+        q, args = "SELECT * FROM runs WHERE 1=1", []
+        for col, v in (("target", target), ("issue_id", issue_id), ("role", role)):
+            if v:
+                q += f" AND {col}=?"
+                args.append(v)
+        q += " ORDER BY started DESC, id DESC LIMIT ?"
+        args.append(limit)
+        with self._c() as c:
+            rows = [dict(r) for r in c.execute(q, args).fetchall()]
+        for r in rows:
+            r.update(self.run_totals(r["id"]))
+        return rows
+
+    def run_issue(self, run_id: str) -> tuple[str, str] | None:
+        with self._c() as c:
+            r = c.execute("SELECT target, issue_id FROM runs WHERE id=?", (run_id,)).fetchone()
+        return (r["target"], r["issue_id"] or "") if r else None
+
+    def has_run(self, target: str, issue_id: str, role: str, head_sha: str | None = None) -> bool:
+        """True if such a run exists, except runs deferred for budget (those are retried later)."""
+        q, args = ("SELECT 1 FROM runs WHERE target=? AND issue_id=? AND role=? AND COALESCE(outcome,'')!='deferred'",
+                   [target, issue_id, role])
+        if head_sha is not None:
+            q += " AND branch=?"  # review runs record the reviewed head sha in `branch`
+            args.append(head_sha)
+        with self._c() as c:
+            return c.execute(q + " LIMIT 1", args).fetchone() is not None
+
+    def latest_run(self, target: str, issue_id: str, role: str) -> dict | None:
+        runs = self.list_runs(target=target, issue_id=issue_id, role=role, limit=1)
+        return runs[0] if runs else None
+
+    def runs_since(self, ts: str, outcome: str | None = None) -> list[dict]:
+        q, args = "SELECT * FROM runs WHERE started>?", [ts]
+        if outcome:
+            q += " AND outcome=?"
+            args.append(outcome)
+        with self._c() as c:
+            return [dict(r) for r in c.execute(q + " ORDER BY started", args).fetchall()]
+
+    def add_step(self, run_id: str, idx: int, kind: str, payload) -> int:
+        with self._c() as c:
+            cur = c.execute("INSERT INTO steps(run_id,idx,kind,payload,created) VALUES(?,?,?,?,?)",
+                            (run_id, idx, kind, json.dumps(payload, default=str), now()))
+            return cur.lastrowid
+
+    def steps(self, run_id: str) -> list[dict]:
+        with self._c() as c:
+            rows = c.execute("SELECT * FROM steps WHERE run_id=? ORDER BY id", (run_id,)).fetchall()
+        return [{**dict(r), "payload": json.loads(r["payload"])} for r in rows]
+
+    # ---- usage
+    def add_usage(self, run_id: str, target: str, tin: int, tout: int, cost: float) -> None:
+        with self._c() as c:
+            c.execute("INSERT INTO usage(run_id,target,day,tokens_in,tokens_out,cost,created) VALUES(?,?,?,?,?,?,?)",
+                      (run_id, target, today(), tin, tout, cost, now()))
+
+    def run_totals(self, run_id: str) -> dict:
+        with self._c() as c:
+            r = c.execute("SELECT COALESCE(SUM(tokens_in),0) ti, COALESCE(SUM(tokens_out),0) to_, "
+                          "COALESCE(SUM(cost),0) cost FROM usage WHERE run_id=?", (run_id,)).fetchone()
+        return {"tokens_in": r["ti"], "tokens_out": r["to_"], "cost": r["cost"]}
+
+    def cost_today(self, target: str | None = None) -> float:
+        q, args = "SELECT COALESCE(SUM(cost),0) FROM usage WHERE day=?", [today()]
+        if target:
+            q += " AND target=?"
+            args.append(target)
+        with self._c() as c:
+            return c.execute(q, args).fetchone()[0]
+
+    def issue_cost(self, target: str, issue_id: str) -> float:
+        with self._c() as c:
+            return c.execute("SELECT COALESCE(SUM(u.cost),0) FROM usage u JOIN runs r ON r.id=u.run_id "
+                             "WHERE r.target=? AND r.issue_id=?", (target, issue_id)).fetchone()[0]
+
+    # ---- feedback
+    def add_feedback(self, *, run_id, role, target, issue_id, category, text, severity="", step_ref=None) -> int | None:
+        """Returns the new id, or None if it was an exact duplicate."""
+        if category not in FEEDBACK_CATEGORIES:
+            category = "other"
+        text = text.strip()
+        with self._c() as c:
+            dup = c.execute("SELECT id FROM feedback WHERE text=? AND category=? AND target=? "
+                            "AND status IN ('new','clustered')", (text, category, target)).fetchone()
+            if dup:
+                return None
+            cur = c.execute("INSERT INTO feedback(run_id,role,target,issue_id,category,severity,text,step_ref,"
+                            "status,created,day) VALUES(?,?,?,?,?,?,?,?, 'new',?,?)",
+                            (run_id, role, target, issue_id, category, severity, text, step_ref, now(), today()))
+            return cur.lastrowid
+
+    def feedback_count(self, *, run_id=None, today_only=False) -> int:
+        q, args = "SELECT COUNT(*) FROM feedback WHERE 1=1", []
+        if run_id:
+            q += " AND run_id=?"
+            args.append(run_id)
+        if today_only:
+            q += " AND day=?"
+            args.append(today())
+        with self._c() as c:
+            return c.execute(q, args).fetchone()[0]
+
+    def list_feedback(self, status: str | None = None, category: str | None = None) -> list[dict]:
+        q, args = "SELECT * FROM feedback WHERE 1=1", []
+        if status:
+            q += " AND status=?"
+            args.append(status)
+        if category:
+            q += " AND category=?"
+            args.append(category)
+        with self._c() as c:
+            return [dict(r) for r in c.execute(q + " ORDER BY id DESC", args).fetchall()]
+
+    def set_feedback_status(self, ids: list[int], status: str, *, retro_run_id: str = "",
+                            reason: str = "", issue_ref: str = "") -> None:
+        with self._c() as c:
+            for i in ids:
+                c.execute("UPDATE feedback SET status=?, retro_run_id=?, reason=?, issue_ref=? WHERE id=?",
+                          (status, retro_run_id, reason, issue_ref, i))

@@ -1,0 +1,70 @@
+"""Token prices for budgeting. Provider-neutral: providers own their tables, this module owns the arithmetic.
+
+Prices are USD per million tokens. A model with no entry is priced at the table's `fallback`, which is chosen
+to be at least as expensive as anything in the table, and a warning is logged once: an unknown model must
+never be cheaper on paper than in reality. Operators can override any model with `[prices]` in factory.toml.
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+
+from .types import Usage
+
+log = logging.getLogger("factory.llm.pricing")
+_warned: set[str] = set()
+
+
+@dataclass(frozen=True)
+class Price:
+    input: float
+    output: float
+    cache_read: float | None = None     # default: 0.1 x input
+    cache_write: float | None = None    # default: 1.25 x input (5-minute cache TTL)
+    long_threshold: int = 0             # prompt size above which the long-context rates apply (0: never)
+    long_input: float | None = None
+    long_output: float | None = None
+
+    @classmethod
+    def from_list(cls, v: list[float]) -> "Price":
+        return cls(*v) if len(v) == 4 else cls(v[0], v[1])
+
+    def cost(self, u: Usage) -> float:
+        pin, pout = self.input, self.output
+        if self.long_threshold and u.prompt_tokens > self.long_threshold:
+            pin, pout = self.long_input or pin, self.long_output or pout
+        cr = self.cache_read if self.cache_read is not None else 0.1 * pin
+        cw = self.cache_write if self.cache_write is not None else 1.25 * pin
+        return (u.input_tokens * pin + u.output_tokens * pout + u.cache_read_tokens * cr
+                + u.cache_write_tokens * cw) / 1e6
+
+
+def lookup(table: dict[str, Price], model: str, fallback: Price, provider: str) -> Price:
+    """Exact id, else the longest key that is a prefix of the id at a '-' or '@' boundary
+    (so dated or regional variants of a model still match), else `fallback`."""
+    if model in table:
+        return table[model]
+    for key in sorted(table, key=len, reverse=True):
+        if model.startswith(key + "-") or model.startswith(key + "@"):
+            return table[key]
+    return unpriced(f"{provider}:{model}", fallback)
+
+
+def unpriced(spec: str, fallback: Price) -> Price:
+    """Log once that `spec` has no price, and return the fallback to budget it at."""
+    if spec not in _warned:
+        _warned.add(spec)
+        log.warning("no price for %s; budgeting at the conservative fallback $%s/$%s per 1M tokens "
+                    "(set [prices] in factory.toml)", spec, fallback.input, fallback.output)
+    return fallback
+
+
+def priced(u: Usage, price: Price) -> Usage:
+    return Usage(u.input_tokens, u.output_tokens, price.cost(u), u.cache_write_tokens, u.cache_read_tokens,
+                 u.estimated)
+
+
+def estimate_prompt_tokens(body_json: str) -> int:
+    """Upper-ish bound on prompt tokens from the serialized request (about 3 characters per token;
+    real tokenizers average closer to 4 on prose and code, so this errs high)."""
+    return len(body_json) // 3 + 1
