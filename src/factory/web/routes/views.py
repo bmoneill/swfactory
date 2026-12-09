@@ -12,6 +12,7 @@ from ...orchestrator.budget import LIMITS
 from ...orchestrator.merge import MergeError, merge_issue
 from ...sandbox.base import SandboxError, confine
 from ..auth import PRE_CSRF_COOKIE, SESSION_COOKIE, check_csrf, require_user
+from ..present import run_active
 
 router = APIRouter()
 
@@ -109,9 +110,12 @@ def dashboard(request: Request, session=Depends(require_user)):
     attention = sorted((i for i in issues if i.status in ATTENTION),
                        key=lambda i: (order.index(i.status), i.created, i.id))
     recent = sorted(issues, key=lambda i: (i.created, i.id), reverse=True)[:RECENT_LIMIT]
+    counts = {s: sum(1 for i in issues if i.status == s) for s in (Status.IN_PROGRESS, Status.IN_REVIEW)}
+    active_runs = [r for r in fx.db.list_runs(limit=30) if run_active(r)]
     return render(request, "dashboard.html", session, attention=attention, recent=recent, attention_map=ATTENTION,
                   costs={(i.target, i.id): fx.db.issue_cost(i.target, i.id) for i in recent},
-                  paused=fx.budget.paused, cost_today=fx.db.cost_today())
+                  n_in_progress=counts[Status.IN_PROGRESS], n_in_review=counts[Status.IN_REVIEW],
+                  active_runs=active_runs, paused=fx.budget.paused, cost_today=fx.db.cost_today())
 
 
 @router.get("/issues", response_class=HTMLResponse)

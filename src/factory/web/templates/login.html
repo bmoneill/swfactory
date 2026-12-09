@@ -1,6 +1,22 @@
-{% extends "base.html" %}{% block body %}
-<h1>Sign in</h1>{% if error %}<div class="flash bad">{{ error }}</div>{% endif %}
-<form method="post" action="/login" class="card"><input type="hidden" name="csrf" value="{{ pre_csrf }}">
-<p><label>User<br><input name="username" autocomplete="username" autofocus required></label></p>
-<p><label>Password<br><input type="password" name="password" autocomplete="current-password" required></label></p>
-<button class="primary">Sign in</button></form>{% endblock %}
+{% extends "base.html" %}
+{% block head %}<style>
+.login-wrap{min-height:70vh;display:grid;place-items:center}
+.login-card{width:100%;max-width:380px;padding:2rem 1.75rem;text-align:center}
+.login-card .brand-mark{width:52px;height:52px;border-radius:16px;font-size:26px;margin:0 auto 1rem}
+.login-card h1{font-size:1.4rem}
+.login-card .sub{color:var(--mut);margin:.35rem 0 1.4rem}
+.login-card form{text-align:left}
+.login-card button{width:100%;padding:.6rem 1rem;margin-top:.3rem}
+.login-card .flash{text-align:left}
+</style>{% endblock %}
+{% block body %}
+<div class="login-wrap"><div class="card login-card">
+<div class="brand-mark">⚙</div>
+<h1>Software Factory</h1><p class="sub">Sign in to review and steer your agents.</p>
+{% if error %}<div class="flash bad">{{ error }}</div>{% endif %}
+<form method="post" action="/login"><input type="hidden" name="csrf" value="{{ pre_csrf }}">
+<label class="field">Username<input name="username" autocomplete="username" autofocus required></label>
+<label class="field">Password<input type="password" name="password" autocomplete="current-password" required></label>
+<button class="primary">Sign in</button></form>
+</div></div>
+{% endblock %}

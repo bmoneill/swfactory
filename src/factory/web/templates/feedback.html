@@ -1,10 +1,48 @@
-{% extends "base.html" %}{% block body %}<h1>Agent feedback</h1>
-<p class="mut">Raw input to Retro. Never an issue and never a gate.</p>
-<form method="get" class="card"><select name="status"><option value="">any status</option>{% for s in ['new','clustered','dismissed'] %}<option {{ 'selected' if f.status==s }}>{{ s }}</option>{% endfor %}</select>
-<select name="category"><option value="">any category</option>{% for c in categories %}<option {{ 'selected' if f.category==c }}>{{ c }}</option>{% endfor %}</select><button>Filter</button></form>
-<table><tr><th>#</th><th>Category</th><th>Text</th><th>From</th><th>Status</th><th></th></tr>
-{% for i in items %}<tr><td>{{ i.id }}</td><td>{{ i.category }}</td><td>{{ i.text }}</td><td class="mut">{{ i.role }} {{ i.run_id }}</td>
-<td>{{ i.status }}{% if i.issue_ref %} → {{ i.issue_ref }}{% endif %}</td>
-<td>{% if i.status != 'dismissed' %}<form method="post" action="/feedback/{{ i.id }}/dismiss" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Dismiss</button></form>{% endif %}</td></tr>{% endfor %}</table>
-<h2>Add feedback</h2><form method="post" action="/feedback/add" class="card"><input type="hidden" name="csrf" value="{{ csrf }}">
-<select name="category">{% for c in categories %}<option>{{ c }}</option>{% endfor %}</select><textarea name="text" required></textarea><button class="primary">Add</button></form>{% endblock %}
+{% extends "base.html" %}
+{% from "_ui.html" import pill, role, category, empty %}
+{% block head %}<style>
+.fb{flex-wrap:wrap;align-items:flex-start}
+.fb .main{flex:1;min-width:14rem}
+.fb .top{display:flex;gap:.45rem .6rem;flex-wrap:wrap;align-items:center;margin-bottom:.35rem}
+.fb .txt{margin:0;color:var(--fg)}
+.fb .meta{display:flex;gap:.3rem .8rem;flex-wrap:wrap;align-items:center;margin-top:.45rem;color:var(--mut);font-size:12.5px}
+.fb .side{margin-left:auto}
+.fb .tgt{font-family:var(--mono);font-size:12px}
+.filterbar{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;padding:.8rem 1rem}
+.narrow-form{max-width:640px}
+.cnt{color:var(--mut);font-size:13px}
+.fb details.raw{margin:.2rem 0 0}
+.fb details.raw pre{font-family:inherit;font-size:13.5px}
+</style>{% endblock %}
+{% block body %}
+<div class="page-head"><div><h1>Agent Feedback</h1>
+<div class="sub">Raw input to Retro. Never an issue and never a gate.</div></div><span class="cnt">{{ items|length }} shown</span></div>
+
+<form method="get" class="card filterbar">
+ <select name="status" aria-label="Status" onchange="this.form.submit()"><option value="">Any status</option>{% for s in ['new','clustered','dismissed'] %}<option value="{{ s }}" {{ 'selected' if f.status==s }}>{{ s|humanize }}</option>{% endfor %}</select>
+ <select name="category" aria-label="Category" onchange="this.form.submit()"><option value="">Any category</option>{% for c in categories %}<option value="{{ c }}" {{ 'selected' if f.category==c }}>{{ c|category_label }}</option>{% endfor %}</select>
+ <button class="primary">Filter</button>{% if f.status or f.category %}<a class="btn ghost" href="/feedback">Clear</a>{% endif %}</form>
+
+<div class="card flush">
+{% if items %}<ul class="list">
+{% for i in items %}{% set long = (i.text|length > 200) or ('\n' in i.text) %}
+<li class="fb"><div class="main">
+ <div class="top">{{ category(i.category) }}{{ pill(i.status|humanize, i.status|feedback_status_tone) }}<span class="faint sm" title="{{ i.created }}">{{ i.created|ago }}</span></div>
+ {% if long %}<p class="txt">{{ i.text|summarize(200) }}</p>
+ <details class="raw"><summary>Show full text</summary><div class="raw-body"><pre>{{ i.text }}</pre></div></details>
+ {% else %}<p class="txt">{{ i.text }}</p>{% endif %}
+ <div class="meta">
+  <span>From {% if i.run_id %}{{ role(i.role) }} <a href="/runs/{{ i.run_id }}">view run</a>{% else %}{{ (i.role or 'unknown')|actor_label }}{% endif %}</span>
+  {% if i.issue_ref %}<span>→ Issue <a class="tgt" href="/issues/{{ i.issue_ref }}">{{ i.issue_ref.replace('/', ' #') }}</a></span>{% endif %}
+ </div></div>
+ <div class="side">{% if i.status != 'dismissed' %}<form method="post" action="/feedback/{{ i.id }}/dismiss" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="sm ghost" title="Dismiss this feedback">Dismiss</button></form>{% endif %}</div></li>
+{% endfor %}</ul>
+{% else %}{{ empty("No feedback matches. Agents leave notes here when their tools or prompts get in the way.") }}{% endif %}
+</div>
+
+<div class="section"><h2>Add feedback</h2></div>
+<form method="post" action="/feedback/add" class="card narrow-form"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label class="field">Category<select name="category">{% for c in categories %}<option value="{{ c }}">{{ c|category_label }}</option>{% endfor %}</select></label>
+<label class="field">What did you notice?<textarea name="text" required placeholder="Something about the tools, prompts or process that Retro should know"></textarea></label>
+<button class="primary">Add feedback</button></form>
+{% endblock %}
