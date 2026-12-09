@@ -177,8 +177,11 @@ from_addr = "factory@example.com"
 Put the SMTP password in `FACTORY_SMTP_PASSWORD`, never in the file. For a
 local trial use `kind = "outbox"`, which writes messages (codes and
 passwords included, in plaintext) to `data/outbox/`, or set
-`[auth] two_factor = "off"` to sign in with a password only. Email 2FA
-protects against a guessed or leaked password, not a compromised mailbox.
+`[auth] two_factor = "off"` to sign in with a password only. When
+`two_factor` is not set, codes are on exactly when `[email]` is configured, so
+an existing install without a mailer keeps starting (password only, with a
+warning). Email 2FA protects against a guessed or leaked password, not a
+compromised mailbox.
 
 #### Users and permissions
 
@@ -239,6 +242,7 @@ the supervisor.
 | `LocalSandbox is unsandboxed; set FACTORY_ALLOW_UNSAFE=1` | `[sandbox] kind = "local"` without the opt-in variable. Use Docker, or set the variable for a trusted trial |
 | Nobody can log in                                         | `FACTORY_ADMIN_PASSWORD_HASH` was unset on the first start (it only seeds the admin), or no email address / mailer for the code. Use `factory user …` |
 | `factory serve` exits: `two_factor = "email" needs a mailer` | configure `[email]`, or set `[auth] two_factor = "off"`                                              |
+| `factory serve` exits: `server.admin_user` / `server.admin_email` …   | the first admin is seeded from these on the first start: use a valid username, and set an email address when codes are on |
 | Runs fail with a provider error                           | the API key for that role's provider is missing from the environment of the `factory serve` process         |
 | Runs stop on a budget limit                               | a `[budget]` cap was reached. Raise it in `factory.toml`                                                    |
 | `pytest` or smoke fails after a fresh clone               | check the Python version (3.11+) and that you ran `pip install -e ".[dev]"` inside the venv                 |

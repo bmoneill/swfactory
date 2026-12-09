@@ -58,18 +58,27 @@ async def login(request: Request):
     f = await request.form()
     username = str(f.get("username", ""))[:64].strip().lower()
     keys = [f"ip:{_ip(request)}", f"user:{username}"]
-    if any(auth.limiter.blocked(k) for k in keys):
-        return render(request, "login.html", None, 429, pre_csrf="", error="Too many attempts; try later.")
+    too_many = lambda: render(request, "login.html", None, 429, pre_csrf="", error="Too many attempts; try later.")
+    if auth.limiter.blocked(keys[0]):
+        return too_many()
     pre = request.cookies.get(PRE_CSRF_COOKIE, "")
     if not pre or not secrets.compare_digest(pre, str(f.get("csrf", ""))):
         raise HTTPException(403, "bad CSRF token")
+    # Failures against one username come from anywhere, so the per-user limit must not shut the real user out.
+    # While it is tripped, wrong passwords are refused as before, but a right one still goes on to the emailed
+    # code, which an attacker without the mailbox cannot pass. Without 2FA there is no such check: refuse it.
+    user_blocked = auth.limiter.blocked(keys[1])
     user = await run_in_threadpool(auth.check_password, username, str(f.get("password", "")))
     if not user:
         for k in keys:
             auth.limiter.fail(k)
         auth.users.audit("anon", "login_failed", username[:40])
+        if user_blocked:
+            return too_many()
         return RedirectResponse("/login?error=Invalid+credentials", status_code=303)
     if not auth.two_factor:
+        if user_blocked:
+            return too_many()
         return _signed_in(request, user, keys)
     try:
         token = await run_in_threadpool(auth.begin_login, user)
@@ -140,7 +149,9 @@ async def resend(request: Request):
         return _verify_page(request, ch, 503, error="The code could not be sent. Try again later.")
     if not sent:
         return _verify_page(request, ch, 429, error="Wait a minute before asking for another code.")
-    return _to("/login/verify", msg="A new code is on its way.")
+    resp = _to("/login/verify", msg="A new code is on its way.")
+    auth.set_challenge_cookie(resp, auth.challenge_token(ch["cid"], ch["csrf"]))  # the new code's full lifetime
+    return resp
 
 
 @router.post("/logout")

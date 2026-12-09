@@ -64,7 +64,9 @@ def display_name(name: str, value, *, default: str = "") -> str:
 
 @dataclass
 class AuthConfig:
-    two_factor: str = "email"        # "email": a code is emailed after the password; "off"
+    two_factor: str = "auto"         # "email": a code is emailed after the password; "off"; "auto" (the default):
+                                     # "email" when [email] is configured, else "off", so configs without a mailer
+                                     # keep starting
     code_ttl_minutes: int = 10
     temp_password_hours: int = 72
     min_password_length: int = 12
@@ -232,8 +234,8 @@ def from_dict(raw: dict, base_dir: Path | None = None) -> Config:
     cfg.server.title = display_name("server.title", cfg.server.title, default=ServerConfig.title)
     cfg.server.project_name = display_name("server.project_name", cfg.server.project_name)
     cfg.auth = _build(AuthConfig, raw.get("auth", {}))
-    if cfg.auth.two_factor not in ("email", "off"):
-        raise ValueError(f"auth.two_factor: must be \"email\" or \"off\", got {cfg.auth.two_factor!r}")
+    if cfg.auth.two_factor not in ("auto", "email", "off"):
+        raise ValueError(f"auth.two_factor: must be \"email\", \"off\" or \"auto\", got {cfg.auth.two_factor!r}")
     for name, lo in (("code_ttl_minutes", 1), ("temp_password_hours", 1), ("min_password_length", 8)):
         v = getattr(cfg.auth, name)
         if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= 100_000:
@@ -243,6 +245,8 @@ def from_dict(raw: dict, base_dir: Path | None = None) -> Config:
         raise ValueError(f"email.kind: must be \"smtp\", \"outbox\" or \"none\", got {cfg.email.kind!r}")
     if cfg.email.kind == "smtp" and not (cfg.email.host and cfg.email.from_addr):
         raise ValueError("email: kind \"smtp\" needs host and from_addr")
+    if cfg.auth.two_factor == "auto":
+        cfg.auth.two_factor = "off" if cfg.email.kind == "none" else "email"
     cfg.models = dict(raw.get("models", {}))
     cfg.budget = _build(BudgetConfig, raw.get("budget", {}))
     for f in fields(BudgetConfig):

@@ -34,6 +34,7 @@ code_repo   = "/srv/repos/factory.git"
 issues_repo = "/srv/repos/factory-issues.git"
 test_cmd    = "pytest -q && python -m factory.smoke"
 protected_paths = ["src/factory/core/statemachine.py", "src/factory/web/auth.py",
+                   "src/factory/web/routes/accounts.py",
                    "src/factory/web/mail.py", "src/factory/core/users.py",
                    "src/factory/sandbox/", "src/factory/orchestrator/budget.py",
                    "src/factory/agents/prompts/common.md",

@@ -48,10 +48,19 @@ def cmd_serve(args) -> int:
         print("error: [auth] two_factor = \"email\" needs a mailer. Configure [email] (kind = \"smtp\"), or set "
               "[auth] two_factor = \"off\" to sign in with a password only.", file=sys.stderr)
         return 2
-    if not cfg.server.admin_password_hash and not _has_users(fx):
+    from .web.auth import seed_admin_problem
+    has_users = _has_users(fx)
+    if not cfg.server.admin_password_hash and not has_users:
         print("warning: no admin password hash configured and no users exist; nobody can log in "
               "(run `factory hash-password`, or `factory user create`)", file=sys.stderr)
-    if cfg.auth.two_factor == "email" and not cfg.server.admin_email and not _any_email(fx):
+    problem = seed_admin_problem(cfg.server, cfg.auth) if cfg.server.admin_password_hash and not has_users else ""
+    if problem:  # the first admin is created from the config on this start: refuse rather than seed a broken one
+        print(f"error: {problem}", file=sys.stderr)
+        return 2
+    if cfg.auth.two_factor == "off":
+        print("warning: two-factor sign-in is off (configure [email] to turn on emailed sign-in codes)",
+              file=sys.stderr)
+    if cfg.auth.two_factor == "email" and has_users and not _any_email(fx):
         print("warning: server.admin_email is not set; the admin cannot receive sign-in codes "
               "(set it, or run `factory user set-email`)", file=sys.stderr)
     if not cfg.server.public_url:
@@ -99,7 +108,7 @@ def cmd_user(args) -> int:
             if not args.email:
                 print("error: --email is required", file=sys.stderr)
                 return 2
-            u = users.create(args.name, args.email, ROLES[args.role], password_hash="", created_by=actor,
+            u = users.create(args.name, args.email, ROLES[args.role or "viewer"], password_hash="", created_by=actor,
                              must_change=True)
             users.audit(actor, "user_created", u.username, f"role={u.role}")
             print("invite sent" if auth.invite(u, actor) else "created, but the invitation email failed "
@@ -123,6 +132,9 @@ def cmd_user(args) -> int:
             users.set_email(u.id, args.email or "")
             users.audit(actor, "email_changed", u.username, "email changed")
         elif args.action == "set-role":
+            if not args.role:
+                print("error: --role is required", file=sys.stderr)
+                return 2
             users.set_perms(u.id, ROLES[args.role])
             users.audit(actor, "perms_changed", u.username, f"role={args.role}")
         elif args.action in ("disable", "enable"):
@@ -185,7 +197,8 @@ def main(argv=None) -> int:
                                       "disable", "enable"])
     p.add_argument("name", nargs="?")
     p.add_argument("--email")
-    p.add_argument("--role", default="viewer", choices=["viewer", "contributor", "reviewer", "operator", "admin"])
+    p.add_argument("--role", choices=["viewer", "contributor", "reviewer", "operator", "admin"],
+                   help="create: defaults to viewer; set-role: required")
     p.set_defaults(fn=cmd_user)
     p = sub.add_parser("issue")
     p.add_argument("action", choices=["create", "list", "show"])

@@ -13,7 +13,8 @@ title = "Software Factory"   # the factory's own name: nav bar and page titles
 project_name = ""            # what the project target is called in the UI (e.g. "overachiever"); "" shows the target key
 
 [auth]
-two_factor = "email"         # a 6-digit code is emailed after the password; "off" = password only
+two_factor = "email"         # a 6-digit code is emailed after the password; "off" = password only;
+                             # unset ("auto") = "email" when [email] is configured, else "off"
 code_ttl_minutes = 10
 temp_password_hours = 72     # invitation passwords stop working after this
 min_password_length = 12
@@ -73,6 +74,7 @@ code_repo   = "/srv/repos/factory.git"
 issues_repo = "/srv/repos/factory-issues.git"
 test_cmd    = "python -m venv .venv && pip install -q -e '.[dev]' && pytest -q && python -m factory.smoke"
 protected_paths = ["src/factory/core/statemachine.py", "src/factory/web/auth.py",
+                   "src/factory/web/routes/accounts.py",
                    "src/factory/web/mail.py", "src/factory/core/users.py",
                    "src/factory/sandbox/", "src/factory/orchestrator/budget.py",
                    "src/factory/agents/prompts/common.md", "src/factory/deploy/"]

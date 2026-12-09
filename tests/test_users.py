@@ -144,6 +144,97 @@ def test_codes_are_rate_limited_per_user(client):
     assert r.status_code == 429 and len(outbox(client)) == 5
 
 
+def test_a_refused_resend_leaves_the_sent_code_working(client):
+    client.post("/login", data={"username": "admin", "password": "pw", "csrf": token(client.get("/login").text)})
+    good, csrf = last_code(client), token(client.get("/login/verify").text)
+    wrong = "000000" if good != "000000" else "111111"
+    assert client.post("/login/verify", data={"csrf": csrf, "code": wrong}).status_code == 400
+    auth = client.app.state.auth
+    uid = auth.users.by_name("admin").id
+    for _ in range(4):                                   # the user has now had the most codes allowed per hour
+        auth.mail_limiter.fail(f"u{uid}")
+    with client.fx.db._c() as c:
+        c.execute("UPDATE login_challenges SET last_sent=last_sent-120")
+    r = client.post("/login/resend", data={"csrf": csrf})
+    assert r.status_code == 429 and "Too many codes" in r.text
+    assert len(outbox(client)) == 1
+    with client.fx.db._c() as c:                         # neither the code nor the attempt count was touched
+        assert c.execute("SELECT attempts FROM login_challenges WHERE consumed=0").fetchone()[0] == 1
+    assert client.post("/login/verify", data={"csrf": csrf, "code": good}).headers["location"] == "/"
+
+
+def test_a_resent_code_gets_its_full_lifetime(client, monkeypatch):
+    clock = [time.time()]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    client.post("/login", data={"username": "admin", "password": "pw", "csrf": token(client.get("/login").text)})
+    csrf = token(client.get("/login/verify").text)
+    clock[0] += 9 * 60                                   # a minute before the first code expires
+    assert client.post("/login/resend", data={"csrf": csrf}).status_code == 303
+    clock[0] += 3 * 60                                   # past the first sign-in's 10 minutes, within the new code's
+    r = client.post("/login/verify", data={"csrf": csrf, "code": last_code(client)})
+    assert r.headers["location"] == "/"
+
+
+def test_failed_passwords_from_elsewhere_do_not_lock_out_the_real_user(client):
+    for i in range(6):                                   # someone guessing from many addresses
+        attacker = TestClient(client.app, follow_redirects=False, client=(f"10.0.0.{i}", 1))
+        attacker.post("/login", data={"username": "admin", "password": "guess",
+                                      "csrf": token(attacker.get("/login").text)})
+    attacker = TestClient(client.app, follow_redirects=False, client=("10.0.1.1", 1))
+    r = attacker.post("/login", data={"username": "admin", "password": "guess",
+                                      "csrf": token(attacker.get("/login").text)})
+    assert r.status_code == 429                          # wrong passwords for the account are still refused
+    assert login(client).headers["location"] == "/"     # the right password still reaches the emailed code
+    assert client.get("/").status_code == 200
+
+
+def test_without_2fa_the_per_user_limit_still_holds(client):
+    client.app.state.auth.cfg.two_factor = "off"
+    for i in range(5):
+        attacker = TestClient(client.app, follow_redirects=False, client=(f"10.0.0.{i}", 1))
+        attacker.post("/login", data={"username": "admin", "password": "guess",
+                                      "csrf": token(attacker.get("/login").text)})
+    assert login(client).status_code == 429             # no second factor to fall back on
+
+
+def test_two_factor_defaults_to_whether_a_mailer_is_configured():
+    targets = {"targets": {"p": {"code_repo": "c", "issues_repo": "i"}}}
+    assert from_dict(targets).auth.two_factor == "off"
+    assert from_dict({"email": {"kind": "outbox"}, **targets}).auth.two_factor == "email"
+    assert from_dict({"auth": {"two_factor": "off"}, "email": {"kind": "outbox"}, **targets}).auth.two_factor == "off"
+    assert from_dict({"auth": {"two_factor": "email"}, **targets}).auth.two_factor == "email"
+
+
+@pytest.mark.parametrize("server,needle", [({"admin_user": "ben@example.com"}, "server.admin_user"),
+                                           ({"admin_email": "not-an-address"}, "not a valid email"),
+                                           ({}, "server.admin_email (or FACTORY_ADMIN_EMAIL) is not set")])
+def test_serve_refuses_to_seed_an_admin_who_could_not_sign_in(tmp_path, capsys, monkeypatch, server, needle):
+    from factory import cli
+    lines = "\n".join(f'{k} = "{v}"' for k, v in server.items())
+    (tmp_path / "factory.toml").write_text(f"""
+[server]
+data_dir = "d"
+{lines}
+[email]
+kind = "outbox"
+[sandbox]
+kind = "local"
+[targets.project]
+code_repo = "{tmp_path}/c.git"
+issues_repo = "{tmp_path}/i.git"
+""")
+    monkeypatch.setenv("FACTORY_ADMIN_PASSWORD_HASH", hash_password("pw"))
+    monkeypatch.delenv("FACTORY_ADMIN_EMAIL", raising=False)
+    assert cli.main(["--config", str(tmp_path / "factory.toml"), "serve"]) == 2
+    assert needle in capsys.readouterr().err
+
+
+def test_seeding_a_bad_admin_fails_clearly(tmp_path):
+    from tests.test_web import _named_client
+    with pytest.raises(ValueError, match="server.admin_user"):
+        _named_client(tmp_path, {"admin_user": "Ben O'Neill"})
+
+
 def test_account_without_email_cannot_get_a_code(tmp_path):
     from tests.test_web import _named_client
     c = _named_client(tmp_path, {})
@@ -525,6 +616,9 @@ issues_repo = "{tmp_path}/i.git"
     assert run("list") == 0
     assert "bob\treviewer\tbob@example.com\tmust-change-password" in capsys.readouterr().out
     assert run("set-role", "bob", "--role", "viewer") == 0
+    assert run("set-role", "root") == 2                   # no silent default: root stays an admin
+    assert "--role is required" in capsys.readouterr().err
+    assert run("list") == 0 and "root\tadmin\t" in capsys.readouterr().out
     assert run("disable", "bob") == 0
     assert run("list") == 0 and "bob\tviewer\tbob@example.com\tdisabled" in capsys.readouterr().out
     assert run("set-email", "bob", "--email", "nope") == 1

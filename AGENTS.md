@@ -7,7 +7,7 @@ Agents turn accepted issues into reviewed branches; humans decide (1) is the iss
 
 ## Conventions
 - Gates are enforced in `core/statemachine.py` and `IssueStore`; never add a code path that lets an agent reach `accepted` or `merged`.
-- Protected paths (see factory.toml): statemachine, web/auth, web/mail, core/users, sandbox, budget, prompts/common.md, deploy. Changes there get extra review.
+- Protected paths (see factory.toml): statemachine, web/auth, web/routes/accounts, web/mail, core/users, sandbox, budget, prompts/common.md, deploy. Changes there get extra review.
 - Work is derived from issue state (idempotent); there is no persisted job queue.
 - Prompts are plain markdown with front matter and `{{var}}` substitution only.
 

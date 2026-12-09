@@ -12,7 +12,7 @@ from fastapi import HTTPException, Request
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from ..core.config import AuthConfig, ServerConfig
-from ..core.users import PERMS, User, UserError, UserStore, temp_password
+from ..core.users import PERMS, User, UserError, UserStore, normalize_email, normalize_username, temp_password
 from .mail import MailError, Mailer, invite_message, login_code_message
 
 SESSION_COOKIE = "factory_session"
@@ -142,9 +142,13 @@ class Auth:
         return True
 
     # ---- email codes
-    def _send_code(self, user: User, code: str) -> None:
+    def _check_code_quota(self, user: User) -> None:
+        """Raise TooManyCodes if `user` has been sent too many codes recently. Callers check this before touching
+        any challenge, so a refused request never replaces a code the user already has or resets its attempts."""
         if self.mail_limiter.blocked(f"u{user.id}"):
             raise TooManyCodes()
+
+    def _send_code(self, user: User, code: str) -> None:
         self.mail_limiter.fail(f"u{user.id}")
         subject, body = login_code_message(self.title, code, self.cfg.code_ttl_minutes)
         try:
@@ -160,9 +164,15 @@ class Auth:
         if not user.email:
             raise UserError("this account has no email address, so a sign-in code cannot be sent; "
                             "ask an administrator")
+        self._check_code_quota(user)
         cid, code = self.users.new_challenge(user.id, self.cfg.code_ttl_minutes * 60)
         self._send_code(user, code)
-        return self.challenge_ser.dumps({"cid": cid, "csrf": secrets.token_urlsafe(24)})
+        return self.challenge_token(cid, secrets.token_urlsafe(24))
+
+    def challenge_token(self, cid: str, csrf: str) -> str:
+        """The signed pending-login cookie value. Its age is checked against the code lifetime, so it is issued
+        again whenever a new code is sent."""
+        return self.challenge_ser.dumps({"cid": cid, "csrf": csrf})
 
     def read_challenge(self, request: Request) -> dict | None:
         tok = request.cookies.get(CHALLENGE_COOKIE)
@@ -175,10 +185,15 @@ class Auth:
             return None
 
     def resend_code(self, cid: str) -> bool:
-        """Email a new code for an open challenge. False if it is gone or was resent less than a minute ago."""
+        """Email a new code for an open challenge. False if it is gone or was resent less than a minute ago.
+        Raises TooManyCodes, before the challenge is changed, when the user has had too many codes."""
+        uid = self.users.challenge_user(cid)
+        user = self.users.get(uid) if uid else None
+        if not user:
+            return False
+        self._check_code_quota(user)
         r = self.users.resend_challenge(cid, self.cfg.code_ttl_minutes * 60)
-        user = self.users.get(r[0]) if r else None
-        if not r or not user:
+        if not r:
             return False
         self._send_code(user, r[1])
         return True
@@ -230,11 +245,35 @@ class Auth:
     def seed_admin(self, server: ServerConfig) -> None:
         """On a fresh database, create the configured admin from the config/environment password hash. After
         that the database is authoritative: the environment hash is not consulted again."""
-        if self.users.count() or not server.admin_password_hash:
+        if not self.seed_pending(server):
             return
+        problem = seed_admin_problem(server, self.cfg)
+        if problem:
+            raise ValueError(problem)
         u = self.users.create(server.admin_user, server.admin_email, PERMS, password_hash=server.admin_password_hash,
                               created_by="config", allow_no_email=True)
         self.users.audit("config", "seed_admin", u.username)
+
+    def seed_pending(self, server: ServerConfig) -> bool:
+        return bool(server.admin_password_hash) and not self.users.count()
+
+
+def seed_admin_problem(server: ServerConfig, cfg: AuthConfig) -> str:
+    """Why the configured admin cannot be created as a working account, or "". Checked before seeding so that an
+    upgraded install stops with a clear message instead of crashing or creating an admin who cannot sign in."""
+    try:
+        normalize_username(server.admin_user)
+    except UserError as e:
+        return (f"server.admin_user = {server.admin_user!r} is not a valid username ({e}). It is now the name the "
+                f"first admin signs in with: set it to one, e.g. \"admin\".")
+    try:
+        normalize_email(server.admin_email, allow_empty=True)
+    except UserError:
+        return f"server.admin_email (or FACTORY_ADMIN_EMAIL) = {server.admin_email!r} is not a valid email address."
+    if cfg.two_factor == "email" and not server.admin_email.strip():
+        return ("server.admin_email (or FACTORY_ADMIN_EMAIL) is not set, so the first admin would have nowhere to "
+                "receive sign-in codes and could not sign in. Set it, or set [auth] two_factor = \"off\".")
+    return ""
 
 
 def _dependency(perm: str | None, allow_pending: bool):
