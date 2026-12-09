@@ -16,7 +16,7 @@ STATUS_TONES = {"proposed": "violet", "accepted": "blue", "in_progress": "amber"
                 "rejected": "gray"}
 
 OUTCOME_LABELS = {"tests_passed": "Tests Passed", "tests_failed": "Tests Failed", "needs_info": "Needs Info",
-                  "budget": "Over Budget", "deferred": "Deferred"}
+                  "budget": "Over Budget", "deferred": "Deferred", "ok": "Done"}
 OUTCOME_TONES = {"tests_passed": "green", "tests_failed": "red", "needs_info": "orange", "budget": "amber",
                  "deferred": "amber", "running": "blue", "ok": "green", "done": "green", "error": "red",
                  "failed": "red", "blocked": "red"}
