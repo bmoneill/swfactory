@@ -19,6 +19,6 @@
  .diff .add{color:var(--ok)} .diff .del{color:var(--bad)} .diff .hunk{color:var(--acc)}
  form.inline{display:inline} .flash{padding:.5rem .8rem;border-radius:6px;margin:.5rem 0;border:1px solid var(--line)}
 </style></head><body>
-{% if session %}<nav><strong>Software Factory</strong><a href="/">Issues</a><a href="/issues/new">New issue</a><a href="/runs">Runs</a><a href="/feedback">Feedback</a><a href="/controls">Controls</a><span class="sp"></span>
+{% if session %}<nav><strong>Software Factory</strong><a href="/">Dashboard</a><a href="/issues">Issues</a><a href="/issues/new">New issue</a><a href="/runs">Runs</a><a href="/feedback">Feedback</a><a href="/controls">Controls</a><span class="sp"></span>
 <span class="mut">{{ session.user }}</span><form method="post" action="/logout" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Log out</button></form></nav>{% endif %}
 <main>{% block body %}{% endblock %}</main></body></html>

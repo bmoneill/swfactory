@@ -93,3 +93,16 @@ def test_create_and_accept_checkbox_and_pause(client):
     assert client.fx.budget.paused
     client.post("/controls/budget", data={"csrf": csrf, "max_cost_per_day": "3"})
     assert client.fx.budget.limit("max_cost_per_day") == 3.0
+
+
+def test_dashboard_attention_and_recent(client):
+    login(client)
+    store = client.fx.stores["project"]
+    store.create(title="Proposed one", body="b", actor="human:admin", labels=[], status=Status.PROPOSED)
+    store.create(title="Accepted one", body="b", actor="human:admin", labels=[], status=Status.ACCEPTED)
+    html = client.get("/").text
+    attention = html.split("Recent issues")[0]
+    assert "Proposed one" in attention and "Accepted one" not in attention
+    recent = html.split("Recent issues")[1]
+    assert "Proposed one" in recent and "Accepted one" in recent
+    assert "Accepted one" in client.get("/issues").text
