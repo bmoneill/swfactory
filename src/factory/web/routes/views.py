@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import secrets
-
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 
@@ -11,7 +9,7 @@ from ...orchestrator import artifacts as artifact_store
 from ...orchestrator.budget import LIMITS
 from ...orchestrator.merge import MergeError, merge_issue
 from ...sandbox.base import SandboxError, confine
-from ..auth import PRE_CSRF_COOKIE, SESSION_COOKIE, check_csrf, require_user
+from ..auth import check_csrf, require_perm, require_user
 
 router = APIRouter()
 
@@ -51,44 +49,6 @@ def back(target: str, iid: str, msg: str = "", err: str = ""):
     from urllib.parse import quote
     q = (f"?msg={quote(msg)}" if msg else "") + (f"?err={quote(err)}" if err else "")
     return RedirectResponse(f"/issues/{target}/{iid}{q}", status_code=303)
-
-
-# ---------------------------------------------------------------- auth
-@router.get("/login", response_class=HTMLResponse)
-def login_page(request: Request):
-    tok = secrets.token_urlsafe(24)
-    resp = render(request, "login.html", None, pre_csrf=tok, error=request.query_params.get("error", ""))
-    resp.set_cookie(PRE_CSRF_COOKIE, tok, httponly=True, samesite="strict", max_age=900)
-    return resp
-
-
-@router.post("/login")
-async def login(request: Request):
-    auth = request.app.state.auth
-    f = await request.form()
-    ip = request.client.host if request.client else "?"
-    if auth.limiter.blocked(ip):
-        return render(request, "login.html", None, 429, pre_csrf="", error="Too many attempts; try later.")
-    pre = request.cookies.get(PRE_CSRF_COOKIE, "")
-    if not pre or not secrets.compare_digest(pre, str(f.get("csrf", ""))):
-        raise HTTPException(403, "bad CSRF token")
-    user = str(f.get("username", ""))
-    if not auth.login(user, str(f.get("password", ""))):
-        auth.limiter.fail(ip)
-        return RedirectResponse("/login?error=Invalid+credentials", status_code=303)
-    auth.limiter.reset(ip)
-    resp = RedirectResponse("/", status_code=303)
-    auth.set_cookie(resp, auth.new_session(user))
-    resp.delete_cookie(PRE_CSRF_COOKIE)
-    return resp
-
-
-@router.post("/logout")
-async def logout(request: Request, session=Depends(require_user)):
-    await form(request, session)
-    resp = RedirectResponse("/login", status_code=303)
-    resp.delete_cookie(SESSION_COOKIE)
-    return resp
 
 
 # ---------------------------------------------------------------- issues
@@ -144,17 +104,19 @@ def issues_list(request: Request, session=Depends(require_user), target: str = "
 
 
 @router.get("/issues/new", response_class=HTMLResponse)
-def new_issue_page(request: Request, session=Depends(require_user)):
+def new_issue_page(request: Request, session=Depends(require_perm("issues.create"))):
     return render(request, "issue_new.html", session, targets=list(request.app.state.fx.stores))
 
 
 @router.post("/issues/new")
-async def new_issue(request: Request, session=Depends(require_user)):
+async def new_issue(request: Request, session=Depends(require_perm("issues.create"))):
     fx = request.app.state.fx
     f = await form(request, session)
     target = f.get("target", "")
     if target not in fx.stores:
         raise HTTPException(400, "unknown target")
+    if f.get("accept") and "issues.triage" not in session["perms"]:  # accepting is gate 1: it needs its own permission
+        raise HTTPException(403, "you do not have permission to accept issues")
     status = Status.ACCEPTED if f.get("accept") else Status.PROPOSED
     labels = [l.strip() for l in f.get("labels", "").split(",") if l.strip()]
     try:
@@ -199,7 +161,7 @@ def _human_transition(request, session, target, iid, to: Status, reason: str = "
 
 
 @router.post("/issues/{target}/{iid}/accept")
-async def accept(request: Request, target: str, iid: str, session=Depends(require_user)):
+async def accept(request: Request, target: str, iid: str, session=Depends(require_perm("issues.triage"))):
     f = await form(request, session)
     issue = get_issue(request, target, iid)
     to = Status.ACCEPTED
@@ -208,13 +170,13 @@ async def accept(request: Request, target: str, iid: str, session=Depends(requir
 
 
 @router.post("/issues/{target}/{iid}/reject")
-async def reject(request: Request, target: str, iid: str, session=Depends(require_user)):
+async def reject(request: Request, target: str, iid: str, session=Depends(require_perm("issues.triage"))):
     f = await form(request, session)
     return _human_transition(request, session, target, iid, Status.REJECTED, f.get("reason", ""), "decision")
 
 
 @router.post("/issues/{target}/{iid}/answer")
-async def answer(request: Request, target: str, iid: str, session=Depends(require_user)):
+async def answer(request: Request, target: str, iid: str, session=Depends(require_perm("issues.triage"))):
     f = await form(request, session)
     issue = get_issue(request, target, iid)
     if issue.status != Status.NEEDS_INFO or not f.get("answer", "").strip():
@@ -225,7 +187,7 @@ async def answer(request: Request, target: str, iid: str, session=Depends(requir
 
 
 @router.post("/issues/{target}/{iid}/retry")
-async def retry(request: Request, target: str, iid: str, session=Depends(require_user)):
+async def retry(request: Request, target: str, iid: str, session=Depends(require_perm("issues.triage"))):
     """Human re-queues a blocked issue."""
     await form(request, session)
     issue = get_issue(request, target, iid)
@@ -259,7 +221,7 @@ def review_page(request: Request, target: str, iid: str, session=Depends(require
 
 
 @router.post("/issues/{target}/{iid}/merge")
-async def approve(request: Request, target: str, iid: str, session=Depends(require_user)):
+async def approve(request: Request, target: str, iid: str, session=Depends(require_perm("review.merge"))):
     f = await form(request, session)
     try:
         sha = merge_issue(request.app.state.fx, target, iid, f.get("sha", ""), human(session["user"]))
@@ -274,7 +236,7 @@ def _q(s: str) -> str:
 
 
 @router.post("/issues/{target}/{iid}/request-changes")
-async def request_changes(request: Request, target: str, iid: str, session=Depends(require_user)):
+async def request_changes(request: Request, target: str, iid: str, session=Depends(require_perm("review.merge"))):
     f = await form(request, session)
     if not f.get("reason", "").strip():
         return RedirectResponse(f"/issues/{target}/{iid}/review?err=A+reason+is+required", status_code=303)
@@ -282,7 +244,7 @@ async def request_changes(request: Request, target: str, iid: str, session=Depen
 
 
 @router.post("/issues/{target}/{iid}/reject-review")
-async def reject_review(request: Request, target: str, iid: str, session=Depends(require_user)):
+async def reject_review(request: Request, target: str, iid: str, session=Depends(require_perm("review.merge"))):
     f = await form(request, session)
     if not f.get("reason", "").strip():
         return RedirectResponse(f"/issues/{target}/{iid}/review?err=A+reason+is+required", status_code=303)
@@ -339,7 +301,7 @@ def feedback_page(request: Request, session=Depends(require_user), status: str =
 
 
 @router.post("/feedback/add")
-async def feedback_add(request: Request, session=Depends(require_user)):
+async def feedback_add(request: Request, session=Depends(require_perm("feedback.manage"))):
     fx = request.app.state.fx
     f = await form(request, session)
     if f.get("text", "").strip():
@@ -349,7 +311,7 @@ async def feedback_add(request: Request, session=Depends(require_user)):
 
 
 @router.post("/feedback/{fid}/dismiss")
-async def feedback_dismiss(request: Request, fid: int, session=Depends(require_user)):
+async def feedback_dismiss(request: Request, fid: int, session=Depends(require_perm("feedback.manage"))):
     f = await form(request, session)
     request.app.state.fx.db.set_feedback_status([fid], "dismissed", reason=f.get("reason") or "dismissed by human")
     return RedirectResponse("/feedback", status_code=303)
@@ -365,14 +327,14 @@ def controls(request: Request, session=Depends(require_user)):
 
 
 @router.post("/controls/pause")
-async def pause(request: Request, session=Depends(require_user)):
+async def pause(request: Request, session=Depends(require_perm("controls.manage"))):
     f = await form(request, session)
     request.app.state.fx.budget.set_paused(f.get("paused") == "1")
     return RedirectResponse("/controls", status_code=303)
 
 
 @router.post("/controls/budget")
-async def set_budget(request: Request, session=Depends(require_user)):
+async def set_budget(request: Request, session=Depends(require_perm("controls.manage"))):
     f = await form(request, session)
     fx = request.app.state.fx
     try:  # all or nothing: an invalid value (NaN, inf, negative, fractional count) stores none of them

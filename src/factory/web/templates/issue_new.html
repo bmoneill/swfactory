@@ -5,5 +5,5 @@
 <p><input name="title" placeholder="Title" required style="width:100%;box-sizing:border-box"></p>
 <p><textarea name="body" placeholder="Describe the problem or change"></textarea></p>
 <p><input name="labels" placeholder="labels, comma separated"></p>
-<p><label><input type="checkbox" name="accept" value="1"> Create and accept (this is my validity decision)</label></p>
+{% if 'issues.triage' in session.perms %}<p><label><input type="checkbox" name="accept" value="1"> Create and accept (this is my validity decision)</label></p>{% endif %}
 <button class="primary">Create</button></form>{% endblock %}

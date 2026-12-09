@@ -4,16 +4,16 @@
 <p><span class="tag">{{ issue.status.value }}</span> <span class="mut">origin {{ issue.origin }} · cost ${{ '%.2f' % cost }}{% if issue.branch %} · branch {{ issue.branch }}{% endif %}</span></p>
 <div class="card"><pre>{{ issue.body }}</pre></div>
 
-{% if issue.status.value == 'proposed' %}<div class="card"><strong>Is this issue worth fixing?</strong>
+{% if issue.status.value == 'proposed' and 'issues.triage' in session.perms %}<div class="card"><strong>Is this issue worth fixing?</strong>
 <form method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/accept"><input type="hidden" name="csrf" value="{{ csrf }}">
 <input name="reason" placeholder="optional note"> <button class="primary">Accept</button></form>
 <form method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/reject"><input type="hidden" name="csrf" value="{{ csrf }}">
 <input name="reason" placeholder="reason (required)" required> <button class="danger">Reject</button></form></div>{% endif %}
-{% if issue.status.value == 'needs_info' %}<div class="card"><strong>The agent is waiting for an answer</strong>
+{% if issue.status.value == 'needs_info' and 'issues.triage' in session.perms %}<div class="card"><strong>The agent is waiting for an answer</strong>
 <form method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/answer"><input type="hidden" name="csrf" value="{{ csrf }}">
 <textarea name="answer" required></textarea><button class="primary">Answer and re-queue</button></form></div>{% endif %}
 {% if issue.status.value == 'in_review' %}<p><a href="/issues/{{ issue.target }}/{{ issue.id }}/review"><button class="primary">Review the change</button></a></p>{% endif %}
-{% if issue.status.value == 'blocked' %}<div class="card"><form method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/retry"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Re-queue</button></form>
+{% if issue.status.value == 'blocked' and 'issues.triage' in session.perms %}<div class="card"><form method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/retry"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Re-queue</button></form>
 <form method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/reject"><input type="hidden" name="csrf" value="{{ csrf }}"><input name="reason" placeholder="reason" required> <button class="danger">Reject</button></form></div>{% endif %}
 
 <h2>Timeline</h2>

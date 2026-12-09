@@ -34,6 +34,7 @@ code_repo   = "/srv/repos/factory.git"
 issues_repo = "/srv/repos/factory-issues.git"
 test_cmd    = "pytest -q && python -m factory.smoke"
 protected_paths = ["src/factory/core/statemachine.py", "src/factory/web/auth.py",
+                   "src/factory/web/mail.py", "src/factory/core/users.py",
                    "src/factory/sandbox/", "src/factory/orchestrator/budget.py",
                    "src/factory/agents/prompts/common.md",
                    "src/factory/deploy/"]
@@ -114,7 +115,7 @@ src/factory/
                    common.md  triage.md  implement.md  review.md  retro.md
                  prompts.py          # loader / renderer
   orchestrator/  scheduler.py  budget.py  runs.py
-  web/           app.py  auth.py  routes/  templates/   # FastAPI + Jinja2 + HTMX
+  web/           app.py  auth.py  mail.py  routes/  templates/   # FastAPI + Jinja2 + HTMX
   deploy/        supervisor.py  release.py
   smoke.py                           # end-to-end check against a toy project
 tests/
@@ -221,7 +222,7 @@ Tool execution runs in a Docker container with the worktree mounted, no network 
 
 ### 4.5 Web UI (`factory/web`)
 
-FastAPI + Jinja2 + HTMX; everything except `/login` requires an admin session.
+FastAPI + Jinja2 + HTMX; everything except `/login` (and `/healthz`) requires a signed-in user with the permission for that route.
 
 - **Issues** — one list across both targets; filter by target, status, origin (human/agent); search.
 - **New issue** — title, body, target, labels, optional "create and accept".
@@ -230,7 +231,7 @@ FastAPI + Jinja2 + HTMX; everything except `/login` requires an admin session.
 - **Runs** — transcripts, token/cost, outcome.
 - **Controls** — pause/resume orchestrator, budgets, current deployed factory version.
 
-Auth: admin password hash (argon2) in config/env, signed HttpOnly SameSite=Strict session cookie, CSRF tokens on all POSTs, login rate limiting, default bind `127.0.0.1` (put behind a TLS reverse proxy for remote use). Agents have no web credentials and no network path to the admin endpoints.
+Auth: users live in the `users` table (argon2 hashes); the config/env admin hash only seeds the first admin. Sign-in is password then an emailed 6-digit code (`[auth] two_factor`); the code is stored only as an HMAC, lives 10 minutes, works once and allows 5 tries. Admins create users with a generated temporary password that is emailed with a sign-in link (the admin never sees it) and must be changed at first sign-in. Permissions (`issues.create`, `issues.triage` = gate 1, `review.merge` = gate 2, `feedback.manage`, `controls.manage`, `deploy.restart`, `rollback`, `users.manage`) are checked on every request by a per-route dependency, and a test fails if any route lacks one. Sessions are signed HttpOnly SameSite=Strict cookies re-validated against the user row each request (disabling a user, resetting or changing a password ends their sessions), CSRF tokens on all POSTs, login rate limiting by IP and user, an audit log of security events (never secrets), default bind `127.0.0.1` (put behind a TLS reverse proxy for remote use). Agents have no web credentials and no network path to the admin endpoints.
 
 ## 5. Self-improvement loop
 
@@ -287,6 +288,6 @@ On *Approve & merge* the server: (1) checks the branch head SHA equals the SHA t
 
 - Plain git repos (local bare or any git host), no forge API dependency.
 - FastAPI + HTMX, SQLite, Docker sandbox.
-- Single admin account to start; multi-user later via a users table.
+- Users, permissions and email 2FA are implemented (see Auth above). Not included: self-service email change, "remember this device", per-target permissions.
 - Human-created issues can be created pre-accepted.
 - Review is per issue/branch (one branch ↔ one issue).

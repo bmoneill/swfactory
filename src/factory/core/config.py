@@ -48,6 +48,8 @@ class ServerConfig:
     secret_key: str = ""
     title: str = "Software Factory"  # the factory's own name: nav bar, page titles
     project_name: str = ""           # what the project target is called in the UI; "" shows the target key
+    public_url: str = ""             # where users reach this server; used for sign-in links in email, never the Host header
+    admin_email: str = ""            # the seeded admin's address (also FACTORY_ADMIN_EMAIL); needed for email 2FA
 
 
 def display_name(name: str, value, *, default: str = "") -> str:
@@ -58,6 +60,25 @@ def display_name(name: str, value, *, default: str = "") -> str:
     if len(v) > 80 or not v.isprintable():
         raise ValueError(f"{name}: must be at most 80 printable characters on one line")
     return v
+
+
+@dataclass
+class AuthConfig:
+    two_factor: str = "email"        # "email": a code is emailed after the password; "off"
+    code_ttl_minutes: int = 10
+    temp_password_hours: int = 72
+    min_password_length: int = 12
+
+
+@dataclass
+class EmailConfig:
+    """Outgoing mail. The SMTP password is read from FACTORY_SMTP_PASSWORD, never from this file."""
+    kind: str = "none"               # "smtp" | "outbox" (writes files under data_dir/outbox: dev and tests only) | "none"
+    host: str = ""
+    port: int = 587
+    starttls: bool = True            # port 465 always uses implicit TLS
+    username: str = ""
+    from_addr: str = ""
 
 
 @dataclass
@@ -155,6 +176,8 @@ class DeployConfig:
 @dataclass
 class Config:
     server: ServerConfig = field(default_factory=ServerConfig)
+    auth: AuthConfig = field(default_factory=AuthConfig)
+    email: EmailConfig = field(default_factory=EmailConfig)
     models: dict[str, str] = field(default_factory=dict)
     budget: BudgetConfig = field(default_factory=BudgetConfig)
     orchestrator: OrchestratorConfig = field(default_factory=OrchestratorConfig)
@@ -208,6 +231,18 @@ def from_dict(raw: dict, base_dir: Path | None = None) -> Config:
     cfg.server = _build(ServerConfig, raw.get("server", {}))
     cfg.server.title = display_name("server.title", cfg.server.title, default=ServerConfig.title)
     cfg.server.project_name = display_name("server.project_name", cfg.server.project_name)
+    cfg.auth = _build(AuthConfig, raw.get("auth", {}))
+    if cfg.auth.two_factor not in ("email", "off"):
+        raise ValueError(f"auth.two_factor: must be \"email\" or \"off\", got {cfg.auth.two_factor!r}")
+    for name, lo in (("code_ttl_minutes", 1), ("temp_password_hours", 1), ("min_password_length", 8)):
+        v = getattr(cfg.auth, name)
+        if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= 100_000:
+            raise ValueError(f"auth.{name}: must be a whole number >= {lo}, got {v!r}")
+    cfg.email = _build(EmailConfig, raw.get("email", {}))
+    if cfg.email.kind not in ("none", "smtp", "outbox"):
+        raise ValueError(f"email.kind: must be \"smtp\", \"outbox\" or \"none\", got {cfg.email.kind!r}")
+    if cfg.email.kind == "smtp" and not (cfg.email.host and cfg.email.from_addr):
+        raise ValueError("email: kind \"smtp\" needs host and from_addr")
     cfg.models = dict(raw.get("models", {}))
     cfg.budget = _build(BudgetConfig, raw.get("budget", {}))
     for f in fields(BudgetConfig):
@@ -239,6 +274,10 @@ def from_dict(raw: dict, base_dir: Path | None = None) -> Config:
     cfg.server.admin_password_hash = os.environ.get(
         "FACTORY_ADMIN_PASSWORD_HASH", cfg.server.admin_password_hash)
     cfg.server.secret_key = os.environ.get("FACTORY_SECRET_KEY", cfg.server.secret_key)
+    cfg.server.admin_email = os.environ.get("FACTORY_ADMIN_EMAIL", cfg.server.admin_email)
+    cfg.server.public_url = cfg.server.public_url.strip().rstrip("/")
+    if cfg.server.public_url and not cfg.server.public_url.startswith(("http://", "https://")):
+        raise ValueError("server.public_url: must start with http:// or https://")
     return cfg
 
 

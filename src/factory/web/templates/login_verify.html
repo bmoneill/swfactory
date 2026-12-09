@@ -1,0 +1,8 @@
+{% extends "base.html" %}{% block body %}
+<h1>Check your email</h1>{% if error %}<div class="flash bad">{{ error }}</div>{% endif %}{% if msg %}<div class="flash ok">{{ msg }}</div>{% endif %}
+<form method="post" action="/login/verify" class="card"><input type="hidden" name="csrf" value="{{ verify_csrf }}">
+<p>We sent a 6-digit code{% if email %} to <strong>{{ email }}</strong>{% endif %}. It expires in {{ minutes }} minutes.</p>
+<p><label>Code<br><input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" maxlength="12" autofocus required></label></p>
+<button class="primary">Verify</button></form>
+<form method="post" action="/login/resend" class="card"><input type="hidden" name="csrf" value="{{ verify_csrf }}">
+<span class="mut">Nothing arrived?</span> <button>Send a new code</button> <a href="/login">Start over</a></form>{% endblock %}

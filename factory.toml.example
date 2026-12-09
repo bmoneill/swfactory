@@ -1,13 +1,30 @@
-# Copy to factory.toml. Set FACTORY_ADMIN_PASSWORD_HASH (from `factory hash-password`) in the environment,
-# plus ANTHROPIC_API_KEY / OPENAI_API_KEY for the providers you use. Keys never enter the sandbox.
+# Copy to factory.toml. Set FACTORY_ADMIN_PASSWORD_HASH (from `factory hash-password`, first start only: it seeds
+# the admin user) and FACTORY_SMTP_PASSWORD in the environment, plus ANTHROPIC_API_KEY / OPENAI_API_KEY for the
+# providers you use. Keys never enter the sandbox.
 
 [server]
 host = "127.0.0.1"          # put a TLS reverse proxy in front for remote use
 port = 8000
 data_dir = "data"
 admin_user = "admin"
+public_url = "https://factory.example.com"  # base URL for sign-in links in invitation emails (never taken from the request)
+admin_email = "you@example.com"             # the seeded admin's address for sign-in codes (or FACTORY_ADMIN_EMAIL)
 title = "Software Factory"   # the factory's own name: nav bar and page titles
 project_name = ""            # what the project target is called in the UI (e.g. "overachiever"); "" shows the target key
+
+[auth]
+two_factor = "email"         # a 6-digit code is emailed after the password; "off" = password only
+code_ttl_minutes = 10
+temp_password_hours = 72     # invitation passwords stop working after this
+min_password_length = 12
+
+[email]                      # SMTP password: FACTORY_SMTP_PASSWORD. kind = "outbox" writes files (development only)
+kind = "smtp"
+host = "smtp.example.com"
+port = 587
+starttls = true
+username = "factory"
+from_addr = "factory@example.com"
 
 [models]                     # provider:model per role; "fake:<script>" for offline runs
 triage    = "anthropic:claude-haiku-5-5"
@@ -56,6 +73,7 @@ code_repo   = "/srv/repos/factory.git"
 issues_repo = "/srv/repos/factory-issues.git"
 test_cmd    = "python -m venv .venv && pip install -q -e '.[dev]' && pytest -q && python -m factory.smoke"
 protected_paths = ["src/factory/core/statemachine.py", "src/factory/web/auth.py",
+                   "src/factory/web/mail.py", "src/factory/core/users.py",
                    "src/factory/sandbox/", "src/factory/orchestrator/budget.py",
                    "src/factory/agents/prompts/common.md", "src/factory/deploy/"]
 

@@ -8,8 +8,10 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from .auth import Auth, NotAuthenticated
-from .routes import views
+from ..core.users import UserStore
+from .auth import Auth, NotAuthenticated, PasswordChangeRequired
+from .mail import make_mailer
+from .routes import accounts, views
 
 
 def _secret(fx) -> str:
@@ -26,7 +28,11 @@ def create_app(fx, scheduler=None, secure_cookies: bool = False) -> FastAPI:
     s = fx.cfg.server
     app = FastAPI(title=s.title, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.fx, app.state.scheduler = fx, scheduler
-    app.state.auth = Auth(_secret(fx), s.admin_user, s.admin_password_hash, secure_cookies)
+    secret = _secret(fx)
+    users = UserStore(fx.db, secret)
+    app.state.auth = Auth(secret, users, fx.cfg.auth, make_mailer(fx.cfg.email, fx.cfg.data_dir), title=s.title,
+                          public_url=s.public_url, secure_cookies=secure_cookies)
+    app.state.auth.seed_admin(s)
     app.state.templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
     app.state.templates.env.globals.update(factory_title=s.title, target_label=fx.cfg.target_label)
 
@@ -34,9 +40,14 @@ def create_app(fx, scheduler=None, secure_cookies: bool = False) -> FastAPI:
     async def _unauth(request: Request, exc: NotAuthenticated):
         return RedirectResponse("/login", status_code=303)
 
+    @app.exception_handler(PasswordChangeRequired)
+    async def _must_change(request: Request, exc: PasswordChangeRequired):
+        return RedirectResponse("/account", status_code=303)
+
     @app.get("/healthz")
     def healthz():
         return JSONResponse({"ok": True, "release": fx.release})
 
+    app.include_router(accounts.router)
     app.include_router(views.router)
     return app

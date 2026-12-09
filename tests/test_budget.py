@@ -283,7 +283,7 @@ def test_controls_page_rejects_nan_and_keeps_limits(tmp_path):
     from factory.web.app import create_app
     from factory.web.auth import hash_password
     cfg = from_dict({"server": {"data_dir": str(tmp_path / "d"), "admin_password_hash": hash_password("pw")},
-                     "sandbox": {"kind": "local"},
+                     "auth": {"two_factor": "off"}, "sandbox": {"kind": "local"},
                      "targets": {"project": {"code_repo": str(tmp_path / "c.git"), "issues_repo": str(tmp_path / "i.git")}}},
                     base_dir=tmp_path)
     bootstrap_repos(cfg)

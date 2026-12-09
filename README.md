@@ -133,7 +133,9 @@ export OPENAI_API_KEY="sk-..."            # only if a role uses openai:
 
 `factory hash-password` needs an interactive terminal. The admin password
 lives only in the hash, and the admin username is `admin` by default (set in
-`[server]`). API keys stay in the host process. They never enter the sandbox.
+`[server]`). The hash only **seeds the first admin**: once the factory has
+started, users live in the database and later changes to the variable are
+ignored. Change passwords in the UI or with `factory user set-password`. API keys stay in the host process. They never enter the sandbox.
 
 To name your deployment, set `title` (shown in the nav bar and page titles) and
 `project_name` (what the project target is called throughout the UI, e.g.
@@ -146,13 +148,59 @@ internal identifier, so changing `project_name` never touches your data.
 factory serve
 ```
 
-Open <http://127.0.0.1:8000>, log in as the admin, and check the Issues page. `serve`
+Open <http://127.0.0.1:8000>, sign in as the admin, and check the Issues page. `serve`
 starts the web UI and the orchestrator in one process. It binds to `127.0.0.1`
 by default. To reach it from another machine, put a TLS reverse proxy in front
 of it. Do not change the bind address without one.
 
 If you see `warning: no admin password hash configured`, step 5 was skipped.
 Set the variable and restart.
+
+#### Email sign-in codes
+
+By default, signing in is a password followed by a 6-digit code emailed to
+the user, so `factory serve` refuses to start until a mailer is configured:
+
+```toml
+[server]
+public_url = "https://factory.example.com"   # used for the sign-in link in invitations
+admin_email = "you@example.com"              # where the first admin gets codes (or FACTORY_ADMIN_EMAIL)
+
+[email]
+kind = "smtp"
+host = "smtp.example.com"
+port = 587                                   # STARTTLS; port 465 uses implicit TLS
+username = "factory"
+from_addr = "factory@example.com"
+```
+
+Put the SMTP password in `FACTORY_SMTP_PASSWORD`, never in the file. For a
+local trial use `kind = "outbox"`, which writes messages (codes and
+passwords included, in plaintext) to `data/outbox/`, or set
+`[auth] two_factor = "off"` to sign in with a password only. Email 2FA
+protects against a guessed or leaked password, not a compromised mailbox.
+
+#### Users and permissions
+
+Admins invite people from **Users**: pick a username, an email address and a
+role (`viewer`, `contributor`, `reviewer`, `operator`, `admin`, or custom
+permissions). The factory generates a secure temporary password and emails it
+to the user with a sign-in link; the admin never sees it. The user signs in,
+enters the emailed code, and must choose their own password before doing
+anything else. The temporary password expires after `[auth] temp_password_hours`
+(default 72); use **Resend invite** to issue a new one. Everyone can change
+their own password under **account**. The **Audit** page records sign-ins and
+every user change (never passwords or codes).
+
+If you are locked out, anyone who can run commands on the host can recover:
+
+```bash
+factory user list
+factory user set-password <name>           # prompts; no email needed
+factory user set-email <name> --email you@example.com
+factory user invite <name>                 # emails a new temporary password
+factory user create <name> --email a@b.com --role admin
+```
 
 ### 7. File your first issue
 
@@ -189,7 +237,8 @@ the supervisor.
 | Symptom                                                   | Likely cause                                                                                                |
 | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | `LocalSandbox is unsandboxed; set FACTORY_ALLOW_UNSAFE=1` | `[sandbox] kind = "local"` without the opt-in variable. Use Docker, or set the variable for a trusted trial |
-| Nobody can log in                                         | `FACTORY_ADMIN_PASSWORD_HASH` is unset or was generated in a different shell                                |
+| Nobody can log in                                         | `FACTORY_ADMIN_PASSWORD_HASH` was unset on the first start (it only seeds the admin), or no email address / mailer for the code. Use `factory user …` |
+| `factory serve` exits: `two_factor = "email" needs a mailer` | configure `[email]`, or set `[auth] two_factor = "off"`                                              |
 | Runs fail with a provider error                           | the API key for that role's provider is missing from the environment of the `factory serve` process         |
 | Runs stop on a budget limit                               | a `[budget]` cap was reached. Raise it in `factory.toml`                                                    |
 | `pytest` or smoke fails after a fresh clone               | check the Python version (3.11+) and that you ran `pip install -e ".[dev]"` inside the venv                 |

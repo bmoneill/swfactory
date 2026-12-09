@@ -15,9 +15,9 @@
 <pre class="diff">{% for l in diff.splitlines() %}<span class="{{ 'add' if l.startswith('+') and not l.startswith('+++') else 'del' if l.startswith('-') and not l.startswith('---') else 'hunk' if l.startswith('@@') else '' }}">{{ l }}</span>
 {% endfor %}</pre>
 <p>Runs: {% for r in runs %}<a href="/runs/{{ r.id }}">{{ r.id }}</a> {% endfor %}</p>
-<div class="card"><strong>Is this change safe to merge?</strong>
+{% if 'review.merge' in session.perms %}<div class="card"><strong>Is this change safe to merge?</strong>
 <form method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/merge"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="sha" value="{{ head }}">
 <button class="primary" {{ 'disabled' if stale }}>Approve &amp; merge {{ head[:8] }}</button></form>
 <form method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/request-changes"><input type="hidden" name="csrf" value="{{ csrf }}"><textarea name="reason" placeholder="What should change? (required)"></textarea><button>Request changes</button></form>
-<form method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/reject-review"><input type="hidden" name="csrf" value="{{ csrf }}"><input name="reason" placeholder="reason (required)"> <button class="danger">Reject</button></form></div>
+<form method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/reject-review"><input type="hidden" name="csrf" value="{{ csrf }}"><input name="reason" placeholder="reason (required)"> <button class="danger">Reject</button></form></div>{% else %}<p class="mut">You do not have permission to merge or reject changes.</p>{% endif %}
 {% endblock %}

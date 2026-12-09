@@ -1,0 +1,19 @@
+{% extends "base.html" %}{% block body %}
+<h1>{{ u.username }}</h1>
+{% if msg %}<div class="flash ok">{{ msg }}</div>{% endif %}{% if err %}<div class="flash bad">{{ err }}</div>{% endif %}
+<p class="mut">{{ u.email or 'no email' }} · role {{ u.role }} · {% if u.disabled %}disabled{% elif u.must_change %}waiting to set a password{% else %}active{% endif %} · last sign-in {{ u.last_login or 'never' }} · created {{ u.created }} by {{ u.created_by }}</p>
+<h2>Access</h2>
+<form method="post" action="/users/{{ u.username }}/access" class="card"><input type="hidden" name="csrf" value="{{ csrf }}">
+<p><label>Role <select name="role">{% for r in roles %}<option {{ 'selected' if u.role == r }}>{{ r }}</option>{% endfor %}<option {{ 'selected' if u.role == 'custom' }}>custom</option></select></label></p>
+<p class="mut">For <em>custom</em>, tick the permissions:</p>
+{% for p in perms %}<div><label><input type="checkbox" name="perm_{{ p }}" value="1" {{ 'checked' if p in u.perms }}> {{ perm_labels[p] }}</label></div>{% endfor %}
+<p><button class="primary">Save access</button></p></form>
+<h2>Email address</h2>
+<form method="post" action="/users/{{ u.username }}/email" class="card"><input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="email" name="email" value="{{ u.email }}" required> <button>Save</button> <span class="mut">Signs the user out.</span></form>
+<h2>Password and status</h2>
+<div class="card">
+<form method="post" action="/users/{{ u.username }}/resend" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button {{ 'disabled' if not mail_ready or not u.email }}>{{ 'Resend invite' if u.must_change else 'Reset password' }}</button></form>
+<span class="mut">Emails a new temporary password and signs the user out everywhere.</span>
+<form method="post" action="/users/{{ u.username }}/disabled" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="disabled" value="{{ '0' if u.disabled else '1' }}"><button class="{{ 'primary' if u.disabled else 'danger' }}">{{ 'Enable' if u.disabled else 'Disable' }}</button></form></div>
+<p><a href="/users">&larr; All users</a></p>{% endblock %}

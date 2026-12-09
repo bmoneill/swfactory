@@ -43,14 +43,95 @@ def cmd_serve(args) -> int:
     from .orchestrator.scheduler import Scheduler
     from .web.app import create_app
     fx = _fx(args)
-    if not fx.cfg.server.admin_password_hash:
-        print("warning: no admin password hash configured; nobody can log in "
-              "(run `factory hash-password`)", file=sys.stderr)
+    cfg = fx.cfg
+    if cfg.auth.two_factor == "email" and cfg.email.kind == "none":
+        print("error: [auth] two_factor = \"email\" needs a mailer. Configure [email] (kind = \"smtp\"), or set "
+              "[auth] two_factor = \"off\" to sign in with a password only.", file=sys.stderr)
+        return 2
+    if not cfg.server.admin_password_hash and not _has_users(fx):
+        print("warning: no admin password hash configured and no users exist; nobody can log in "
+              "(run `factory hash-password`, or `factory user create`)", file=sys.stderr)
+    if cfg.auth.two_factor == "email" and not cfg.server.admin_email and not _any_email(fx):
+        print("warning: server.admin_email is not set; the admin cannot receive sign-in codes "
+              "(set it, or run `factory user set-email`)", file=sys.stderr)
+    if not cfg.server.public_url:
+        print("warning: server.public_url is not set; inviting users by email will not work", file=sys.stderr)
     sch = Scheduler(fx)
     sch.start()
     app = create_app(fx, sch)
     uvicorn.run(app, host=fx.cfg.server.host, port=fx.cfg.server.port, log_level="info")
     sch.stop()
+    return 0
+
+
+def _has_users(fx) -> bool:
+    from .core.users import UserStore
+    return UserStore(fx.db).count() > 0
+
+
+def _any_email(fx) -> bool:
+    from .core.users import UserStore
+    return any(u.email for u in UserStore(fx.db).list())
+
+
+def cmd_user(args) -> int:
+    """Break-glass user administration for whoever can run commands on the host (no web session needed)."""
+    from .core.users import ROLES, UserError, UserStore
+    from .web.app import _secret
+    from .web.auth import Auth, hash_password
+    from .web.mail import make_mailer
+    fx = _fx(args)
+    cfg = fx.cfg
+    users = UserStore(fx.db, _secret(fx))
+    auth = Auth(_secret(fx), users, cfg.auth, make_mailer(cfg.email, cfg.data_dir), title=cfg.server.title,
+                public_url=cfg.server.public_url)
+    actor = f"cli:{os.environ.get('USER', 'cli')}"
+    try:
+        if args.action == "list":
+            for u in users.list():
+                state = "disabled" if u.disabled else "must-change-password" if u.must_change else "active"
+                print(f"{u.username}\t{u.role}\t{u.email or '-'}\t{state}")
+            return 0
+        if not args.name:
+            print("error: a user name is required", file=sys.stderr)
+            return 2
+        if args.action == "create":
+            if not args.email:
+                print("error: --email is required", file=sys.stderr)
+                return 2
+            u = users.create(args.name, args.email, ROLES[args.role], password_hash="", created_by=actor,
+                             must_change=True)
+            users.audit(actor, "user_created", u.username, f"role={u.role}")
+            print("invite sent" if auth.invite(u, actor) else "created, but the invitation email failed "
+                  "(fix [email] and run `factory user invite`)")
+            return 0
+        u = users.by_name(args.name)
+        if not u:
+            print(f"error: no such user: {args.name}", file=sys.stderr)
+            return 1
+        if args.action == "invite":
+            print("invite sent" if auth.invite(u, actor, reset=True) else "the invitation email failed")
+        elif args.action == "set-password":
+            pw = getpass.getpass("New password: ")
+            if pw != getpass.getpass("Again: "):
+                print("passwords differ", file=sys.stderr)
+                return 1
+            auth.validate_new_password(pw)
+            users.set_password(u.id, hash_password(pw))
+            users.audit(actor, "password_set_cli", u.username)
+        elif args.action == "set-email":
+            users.set_email(u.id, args.email or "")
+            users.audit(actor, "email_changed", u.username, "email changed")
+        elif args.action == "set-role":
+            users.set_perms(u.id, ROLES[args.role])
+            users.audit(actor, "perms_changed", u.username, f"role={args.role}")
+        elif args.action in ("disable", "enable"):
+            users.set_disabled(u.id, args.action == "disable")
+            users.audit(actor, f"user_{args.action}d", u.username)
+        print("ok")
+    except UserError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -99,6 +180,13 @@ def main(argv=None) -> int:
     p = sub.add_parser("release")
     p.add_argument("sha")
     p.set_defaults(fn=cmd_release)
+    p = sub.add_parser("user")
+    p.add_argument("action", choices=["list", "create", "invite", "set-password", "set-email", "set-role",
+                                      "disable", "enable"])
+    p.add_argument("name", nargs="?")
+    p.add_argument("--email")
+    p.add_argument("--role", default="viewer", choices=["viewer", "contributor", "reviewer", "operator", "admin"])
+    p.set_defaults(fn=cmd_user)
     p = sub.add_parser("issue")
     p.add_argument("action", choices=["create", "list", "show"])
     p.add_argument("--target")

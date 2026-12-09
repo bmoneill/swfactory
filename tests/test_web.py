@@ -1,3 +1,4 @@
+import json
 import re
 
 import pytest
@@ -12,8 +13,9 @@ from factory.web.auth import hash_password
 
 @pytest.fixture
 def client(tmp_path):
-    cfg = from_dict({"server": {"data_dir": str(tmp_path / "d"), "admin_password_hash": hash_password("pw")},
-                     "sandbox": {"kind": "local"},
+    cfg = from_dict({"server": {"data_dir": str(tmp_path / "d"), "admin_password_hash": hash_password("pw"),
+                                "admin_email": "admin@example.com", "public_url": "https://factory.example.com"},
+                     "email": {"kind": "outbox"}, "sandbox": {"kind": "local"},
                      "targets": {"project": {"code_repo": str(tmp_path / "c.git"), "issues_repo": str(tmp_path / "i.git")}}},
                     base_dir=tmp_path)
     bootstrap_repos(cfg)
@@ -27,9 +29,23 @@ def token(html):
     return re.search(r'name="csrf" value="([^"]+)"', html).group(1)
 
 
-def login(c, pw="pw"):
+def outbox(c):
+    d = c.fx.cfg.data_dir / "outbox"
+    return [json.loads(p.read_text()) for p in sorted(d.glob("*.json"))] if d.exists() else []
+
+
+def last_code(c):
+    return re.search(r"code is: (\d{6})", outbox(c)[-1]["body"]).group(1)
+
+
+def login(c, pw="pw", user="admin"):
+    """Sign in: password, then (when 2FA is on) the code from the outbox. Returns the final response."""
     t = token(c.get("/login").text)
-    return c.post("/login", data={"username": "admin", "password": pw, "csrf": t})
+    r = c.post("/login", data={"username": user, "password": pw, "csrf": t})
+    if r.headers.get("location") != "/login/verify":
+        return r
+    page = c.get("/login/verify")
+    return c.post("/login/verify", data={"csrf": token(page.text), "code": last_code(c)})
 
 
 def test_requires_login(client):
@@ -133,7 +149,7 @@ def test_issue_list_sorting_and_runs_page_links(client):
 
 def _named_client(tmp_path, server, targets=None):
     cfg = from_dict({"server": {"data_dir": str(tmp_path / "d"), "admin_password_hash": hash_password("pw"), **server},
-                     "sandbox": {"kind": "local"},
+                     "auth": {"two_factor": "off"}, "sandbox": {"kind": "local"},
                      "targets": targets or {"project": {"code_repo": str(tmp_path / "c.git"),
                                                         "issues_repo": str(tmp_path / "i.git")}}},
                     base_dir=tmp_path)
