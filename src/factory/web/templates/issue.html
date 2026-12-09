@@ -1,27 +1,102 @@
-{% extends "base.html" %}{% block body %}
-<h1>{{ issue.target }} #{{ issue.id }}: {{ issue.title }}</h1>
+{% extends "base.html" %}{% from "_ui.html" import pill, status, avatar %}
+{% block title %}{{ issue.title }} · Software Factory{% endblock %}
+{% block head %}<style>
+.sub-item{display:inline-flex;align-items:center;gap:.4rem}
+.chip{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle}
+.page-head h1{overflow-wrap:anywhere}
+.live-sub{display:flex;gap:.4rem .9rem;flex-wrap:wrap;align-items:center}
+.prose{white-space:pre-wrap;overflow-wrap:anywhere;font-size:15px;line-height:1.65;margin:0}
+.prose-preview{color:var(--fg)}
+.action{border-left:4px solid var(--ts,var(--acc));display:grid;gap:.9rem}
+.action>h3{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap}
+.action form{display:flex;gap:.6rem;flex-wrap:wrap;align-items:flex-start}
+.action form input:not([type=hidden]){flex:1 1 14rem}
+.action .two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem}
+.action .two .sub{display:grid;gap:.4rem}
+.action .two form{display:grid}
+.action .two form input:not([type=hidden]){flex:none;width:100%}
+.action textarea{flex:1 1 100%}
+.question{background:var(--surface-2);border:1px solid var(--line);border-radius:var(--radius-s);padding:.6rem .85rem}
+@media(max-width:640px){.action .two{grid-template-columns:1fr}}
+.run-row{flex-wrap:wrap;align-items:flex-start}
+.run-row>div,.run-row>details{flex:1 1 100%;min-width:0}
+.run-main{display:flex;align-items:center;gap:.4rem .75rem;flex-wrap:wrap}
+.run-tags{display:inline-flex;gap:.35rem;align-items:center;flex:none}
+.run-line{flex:1 1 14rem;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg);font-weight:550}
+.run-meta{display:inline-flex;gap:.4rem .9rem;flex-wrap:wrap;align-items:center}
+.run-meta>span+span::before{content:"·";margin-right:.9rem;color:var(--faint)}
+.run-row details.raw{margin:.35rem 0 0}
+.tl{margin-top:.4rem}
+.tl-head{display:flex;align-items:center;gap:.4rem .5rem;flex-wrap:wrap;min-height:26px}
+.tl-head .arrow{color:var(--faint)}
+.tl-card,.tl-reason{margin-top:.4rem;background:var(--surface);border:1px solid var(--line);border-left:3px solid var(--ts,var(--line-2));
+  border-radius:var(--radius-s);padding:.55rem .8rem}
+.tl-reason{background:transparent;border:0;border-left:3px solid var(--line);border-radius:0;padding:.1rem .8rem;color:var(--mut)}
+.tl-card-h{margin-bottom:.25rem}
+.tl-sum{overflow-wrap:anywhere}
+.tl-foot{margin-top:.3rem}
+.timeline>li{padding-bottom:1.1rem}
+</style>{% endblock %}
+{% block body %}
+{% set base = '/issues/' ~ issue.target ~ '/' ~ issue.id %}
+<div class="page-head"><div>
+  <div class="crumbs"><a href="/issues">Issues</a> / <a href="/issues?target={{ issue.target }}">{{ issue.target }}</a> / #{{ issue.id }}</div>
+  <h1>{{ issue.title }}</h1>
+  <div class="sub live-sub" id="issue-header" data-live-src="{{ base }}/live/header" data-live-every="4000">{% include "_issue_header.html" %}</div>
+</div></div>
 {% if msg %}<div class="flash ok">{{ msg }}</div>{% endif %}{% if err %}<div class="flash bad">{{ err }}</div>{% endif %}
-<p><span class="tag">{{ issue.status.value }}</span> <span class="mut">origin {{ issue.origin }} · cost ${{ '%.2f' % cost }}{% if issue.branch %} · branch {{ issue.branch }}{% endif %}</span></p>
-<div class="card"><pre>{{ issue.body }}</pre></div>
 
-{% if issue.status.value == 'proposed' %}<div class="card"><strong>Is this issue worth fixing?</strong>
-<form method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/accept"><input type="hidden" name="csrf" value="{{ csrf }}">
-<input name="reason" placeholder="optional note"> <button class="primary">Accept</button></form>
-<form method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/reject"><input type="hidden" name="csrf" value="{{ csrf }}">
-<input name="reason" placeholder="reason (required)" required> <button class="danger">Reject</button></form></div>{% endif %}
-{% if issue.status.value == 'needs_info' %}<div class="card"><strong>The agent is waiting for an answer</strong>
+{% if issue.status.value == 'proposed' %}<div class="card action t-violet"><h3>{{ pill('Needs a decision', 'violet') }} Is this issue worth fixing?</h3>
+<div class="two">
+<form class="sub" method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/accept"><input type="hidden" name="csrf" value="{{ csrf }}">
+<input name="reason" placeholder="optional note"> <button class="success">Accept</button></form>
+<form class="sub" method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/reject"><input type="hidden" name="csrf" value="{{ csrf }}">
+<input name="reason" placeholder="reason (required)" required> <button class="danger">Reject</button></form></div></div>{% endif %}
+{% if issue.status.value == 'needs_info' %}<div class="card action t-orange"><h3>{{ pill('Needs info', 'orange') }} The agent is waiting for an answer</h3>
+{% if question %}<div class="question"><span class="mut sm">{{ question.author|actor_label }} asked</span><div>{{ question.body|summarize(240) }}</div>
+{% if question.body|trim != question.body|summarize(240) %}<details class="raw"><summary>Show full text</summary><div class="raw-body"><pre>{{ question.body }}</pre></div></details>{% endif %}</div>{% endif %}
 <form method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/answer"><input type="hidden" name="csrf" value="{{ csrf }}">
-<textarea name="answer" required></textarea><button class="primary">Answer and re-queue</button></form></div>{% endif %}
-{% if issue.status.value == 'in_review' %}<p><a href="/issues/{{ issue.target }}/{{ issue.id }}/review"><button class="primary">Review the change</button></a></p>{% endif %}
-{% if issue.status.value == 'blocked' %}<div class="card"><form method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/retry"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Re-queue</button></form>
-<form method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/reject"><input type="hidden" name="csrf" value="{{ csrf }}"><input name="reason" placeholder="reason" required> <button class="danger">Reject</button></form></div>{% endif %}
+<textarea name="answer" required placeholder="Your answer"></textarea><button class="primary">Answer and re-queue</button></form></div>{% endif %}
+{% if issue.status.value == 'in_review' %}<div class="card action t-indigo"><h3>{{ pill('Ready for review', 'indigo') }} The change is ready for your decision</h3>
+<div class="actions"><a class="btn primary" href="/issues/{{ issue.target }}/{{ issue.id }}/review">Review the change</a></div></div>{% endif %}
+{% if issue.status.value == 'blocked' %}<div class="card action t-red"><h3>{{ pill('Blocked', 'red') }} This issue needs a human</h3>
+<div class="two"><form class="sub" method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/retry"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary">Re-queue</button></form>
+<form class="sub" method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/reject"><input type="hidden" name="csrf" value="{{ csrf }}"><input name="reason" placeholder="reason" required> <button class="danger">Reject</button></form></div></div>{% endif %}
 
-<h2>Timeline</h2>
-{% for e in timeline %}<div class="card"><span class="mut">{{ e.date }} · {{ e.actor }}</span><br>
-{% if e.action == 'transition' %}<strong>{{ e['from'] }} → {{ e.to }}</strong>{% if e.reason %} — {{ e.reason }}{% endif %}
-{% elif e.action == 'create' %}<strong>created ({{ e.to }})</strong>
-{% elif e.comment %}<strong>{{ e.comment.kind }}</strong><pre>{{ e.comment.body }}</pre>
-{% else %}{{ e.action }}{% endif %}
-{% if e.run %}<span class="mut"> run <a href="/runs/{{ e.run }}">{{ e.run }}</a></span>{% endif %} <span class="mut">{{ e.sha }}</span></div>{% endfor %}
-<h2>Runs</h2><table>{% for r in runs %}<tr><td><a href="/runs/{{ r.id }}">{{ r.id }}</a></td><td>{{ r.role }}</td><td>{{ r.outcome }}</td><td>${{ '%.2f' % r.cost }}</td></tr>{% else %}<tr><td class="mut">none</td></tr>{% endfor %}</table>
+{% set body = issue.body|trim %}
+<div class="card">
+{% if not body %}<span class="mut">No description.</span>
+{% elif body|length > 600 or body.count('\n') > 10 %}<p class="prose prose-preview">{{ body|summarize(320) }}</p>
+<details class="raw" id="issue-body"><summary>Show full description</summary><div class="raw-body"><div class="prose">{{ body }}</div></div></details>
+{% else %}<div class="prose">{{ body }}</div>{% endif %}
+</div>
+
+<div class="section"><h2>Runs</h2></div>
+<div class="card flush" id="issue-runs" data-live-src="{{ base }}/live/runs" data-live-every="4000">{% include "_issue_runs.html" %}</div>
+
+<div class="section"><h2>Timeline</h2><span class="mut sm">Latest first</span></div>
+<div id="issue-timeline" data-live-src="{{ base }}/live/timeline" data-live-every="4000">{% include "_issue_timeline.html" %}</div>
 {% endblock %}
+{% block scripts %}<script>
+/* When the status changes under the viewer (e.g. a run finished and the issue moved to review), the action cards above are
+   stale: reload to refresh them, unless the person is typing, in which case offer a banner instead. */
+(function () {
+  var head = document.getElementById("issue-header");
+  function key() { var k = head.querySelector("[data-status-key]"); return k ? k.getAttribute("data-status-key") : ""; }
+  var initial = key();
+  head.addEventListener("live:update", function () {
+    if (key() === initial) return;
+    var a = document.activeElement;
+    if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) {
+      if (!document.getElementById("stale-note")) {
+        var n = document.createElement("div");
+        n.id = "stale-note"; n.className = "flash warn";
+        n.innerHTML = 'This issue changed. <a href="' + location.pathname + '">Refresh</a> to see the latest actions.';
+        head.parentNode.insertBefore(n, head.parentNode.nextSibling);
+      }
+      return;
+    }
+    location.replace(location.pathname);
+  });
+})();
+</script>{% endblock %}
