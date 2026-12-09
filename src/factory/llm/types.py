@@ -33,7 +33,7 @@ class Message:
     content: list[Block]
 
     @classmethod
-    def user(cls, text: str) -> "Message":
+    def user(cls, text: str) -> Message:
         return cls("user", [TextBlock(text)])
 
     @property
@@ -77,7 +77,7 @@ class Usage:
     def total_tokens(self) -> int:
         return self.prompt_tokens + self.output_tokens
 
-    def __add__(self, o: "Usage") -> "Usage":
+    def __add__(self, o: Usage) -> Usage:
         return Usage(self.input_tokens + o.input_tokens, self.output_tokens + o.output_tokens,
                      self.cost_usd + o.cost_usd, self.cache_write_tokens + o.cache_write_tokens,
                      self.cache_read_tokens + o.cache_read_tokens, self.estimated or o.estimated)

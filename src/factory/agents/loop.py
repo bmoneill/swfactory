@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable
+from collections.abc import Callable
 
 from ..llm.base import LLMError
-from ..llm.types import Message, TextBlock, ToolResult
+from ..llm.types import Message, ToolResult
 from ..orchestrator.budget import DEFERRABLE, BudgetExceeded
 from .tools import ToolContext, execute, specs_for
 

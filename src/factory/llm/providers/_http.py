@@ -5,7 +5,7 @@ seeing the usage numbers: the response was lost after the request was fully sent
 not be read. Those failures carry an upper-bound estimate so the budget is never under-counted."""
 from __future__ import annotations
 
-from typing import Callable
+from collections.abc import Callable
 
 import httpx
 

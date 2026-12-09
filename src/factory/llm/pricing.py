@@ -26,7 +26,7 @@ class Price:
     long_output: float | None = None
 
     @classmethod
-    def from_list(cls, v: list[float]) -> "Price":
+    def from_list(cls, v: list[float]) -> Price:
         return cls(*v) if len(v) == 4 else cls(v[0], v[1])
 
     def cost(self, u: Usage) -> float:

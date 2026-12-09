@@ -6,9 +6,9 @@ import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 
 from ..agents.roles import retro, review, triage
-from ..core.db import now
 from ..core.models import ORCHESTRATOR, Status
 from .runs import process_issue
+from datetime import UTC
 
 log = logging.getLogger("factory.scheduler")
 
@@ -68,10 +68,10 @@ class Scheduler:
                 >= o.retro_failure_threshold:
             return "repeated failures"
         if o.retro_interval_hours > 0 and new_fb > 0:
-            from datetime import datetime, timezone
+            from datetime import datetime
             if not last:
                 return "scheduled"
-            age = datetime.now(timezone.utc) - datetime.strptime(last, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            age = datetime.now(UTC) - datetime.strptime(last, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
             if age.total_seconds() >= o.retro_interval_hours * 3600:
                 return "scheduled"
         return None

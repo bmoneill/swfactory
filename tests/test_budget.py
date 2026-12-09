@@ -15,7 +15,6 @@ from factory.llm.base import LLMError, MeteredClient, TransientLLMError
 from factory.llm.pricing import Price
 from factory.llm.providers import anthropic as anth
 from factory.llm.providers.anthropic import AnthropicClient
-from factory.llm.providers.fake import text
 from factory.llm.types import Message, Usage
 from factory.orchestrator.budget import Budget, BudgetExceeded
 from factory.orchestrator.runs import process_issue

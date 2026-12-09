@@ -5,7 +5,7 @@ import json
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 
 SCHEMA = """
@@ -35,11 +35,11 @@ FEEDBACK_CATEGORIES = ("tool_problem", "prompt_unclear", "missing_context",
 
 
 def now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def today() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    return datetime.now(UTC).strftime("%Y-%m-%d")
 
 
 class Db:
@@ -101,7 +101,7 @@ class Db:
     # ---- runs
     def create_run(self, *, target, issue_id, role, model, prompt_path="", prompt_version="",
                    release_sha="", branch="") -> str:
-        day = datetime.now(timezone.utc).strftime("%Y%m%d")
+        day = datetime.now(UTC).strftime("%Y%m%d")
         with self._c() as c:
             n = c.execute("SELECT COUNT(*) FROM runs WHERE id LIKE ?", (f"r_{day}_%",)).fetchone()[0] + 1
             rid = f"r_{day}_{n:04d}"

@@ -5,7 +5,6 @@ import logging
 
 from ..core.models import ORCHESTRATOR, Status, actor_class
 from ..vcs.git import GitError
-from ..vcs.worktree import CodeRepo
 
 log = logging.getLogger("factory.merge")
 

@@ -9,7 +9,7 @@ from factory.core.config import BudgetConfig
 from factory.core.db import Db
 from factory.llm.base import MeteredClient, TransientLLMError
 from factory.llm.providers.anthropic import AnthropicClient
-from factory.llm.providers.fake import FakeLLM, call, text
+from factory.llm.providers.fake import FakeLLM, text
 from factory.llm.providers.openai import OpenAIClient
 from factory.llm.registry import get_client
 from factory.llm.types import Message, ToolCall, ToolResult, ToolSpec, Usage

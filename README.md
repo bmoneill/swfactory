@@ -1,6 +1,6 @@
 # Software Factory
 
-A baseline, self-improving, git-based software factory. See [DESIGN.md](DESIGN.md).
+A baseline, self-improving, git-based software factory.
 
 ## What it is
 
@@ -11,14 +11,177 @@ experiences and improve its processes over time.
 
 ## How it works
 
-```bash
-python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
-.venv/bin/pytest -q                 # unit tests, offline
-.venv/bin/python -m factory.smoke   # end-to-end: issue -> triage -> accept -> implement -> review -> merge -> retro
-cp factory.toml.example factory.toml   # edit repos, models, sandbox
-.venv/bin/factory hash-password        # put the hash in FACTORY_ADMIN_PASSWORD_HASH
-.venv/bin/factory serve                # web UI + orchestrator
-.venv/bin/factory supervise            # (production) run `current` release with auto-rollback
+- The factory is meant to be used for a single project. It then tailors itself
+  to that project and its team.
+- The factory can be run in a sandboxed environment, such as Docker, to ensure
+  that it does not interfere with the host system.
+- Projects are represented as git repositories, with separate repositories for
+  code and issues.
+- Agents manage the vast majority of the work, with humans only needed for
+  triage, final review, and deployment.
+
+## SDLC
+
+Each box is a stage in an issue's lifecycle. Arrows are the transitions, and
+the labels show who triggers them. Only humans accept and merge issues.
+
+```mermaid
+flowchart TD
+    P["Proposed"] -->|human accepts| A["Accepted"]
+    P -->|human rejects| R(["Rejected"])
+    A -->|orchestrator starts agent| I["In progress"]
+    I -->|tests pass| V["In review"]
+    I -->|agent asks question| N["Needs info"]
+    N -->|human answers| A
+    I -->|retries exhausted| B["Blocked"]
+    B -->|human accepts again| A
+    V -->|human requests changes| I
+    V -->|human rejects| R
+    V -->|human approves and merges| M["Merged"]
+    M -->|factory target only| D["Deployed"]
 ```
 
-Repos: each target needs a code repo and an issues repo (local bare repos or any git host). Missing local bare repos are created on start. The `docker` sandbox needs Docker and an image containing your project's toolchain.
+Agents create new issues only as `proposed`, so a human always accepts work
+before an agent starts on it.
+
+## Setup
+
+This guide takes a fresh clone to a running factory with one target project.
+
+### 1. Prerequisites
+
+| Requirement | Why |
+|---|---|
+| Python 3.11 or newer | `requires-python` in `pyproject.toml`; CI tests 3.11–3.13 |
+| `git` | every repo operation is a subprocess `git` call |
+| Docker | runs agent tool commands in the sandbox (`[sandbox] kind = "docker"`). Not needed for tests or the smoke test |
+| An Anthropic and/or OpenAI API key | only for the providers your `[models]` section uses. Not needed for offline runs |
+
+### 2. Install
+
+```bash
+git clone <this-repo-url> swfactory
+cd swfactory
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+```
+
+This installs the `factory` command and the dev tools (`pytest`, `ruff`).
+
+### 3. Verify the install
+
+Run the unit tests and the offline end-to-end smoke test. Neither needs an API
+key or Docker:
+
+```bash
+pytest -q
+python -m factory.smoke
+```
+
+The smoke test sets `FACTORY_ALLOW_UNSAFE=1` itself, because it uses the
+unsandboxed local executor. You do not need to export it. The smoke test
+files an issue, accepts it, implements, reviews and merges it against a toy
+project, using the scripted `FakeLLM`. A successful run prints `SMOKE OK`.
+
+Lint with `ruff check src tests`. CI runs the same lint, tests and smoke test on
+every push and pull request (`.github/workflows/ci.yml`).
+
+### 4. Create the configuration
+
+```bash
+cp factory.toml.example factory.toml
+```
+
+`factory.toml` is git-ignored. Edit it before first use:
+
+- **Repos.** The example points at `/srv/repos/...`. For a local trial, point
+  `code_repo` and `issues_repo` at paths you own, such as
+  `/Users/you/factory-trial/project.git`. The factory creates any missing
+  local bare repos on start. Remote URLs (GitHub, GitLab) must already exist.
+- **Targets.** `[targets.project]` is the software being built. The
+  `[targets.factory]` entry is this factory itself, which lets the factory
+  improve its own code. You can delete it to run with the project target only.
+- **Models.** `[models]` sets a `provider:model` per role. Use
+  `fake:<script>` for an offline run without keys.
+- **Sandbox.** `kind = "docker"` is the default and needs Docker running. Set
+  `kind = "local"` only for a trusted local trial. That mode refuses to start
+  unless `FACTORY_ALLOW_UNSAFE=1` is set.
+- **Budgets.** `[budget]` caps spending per run, per issue, per day and per
+  target. Review these before you enable a real provider.
+
+### 5. Set the secrets
+
+Secrets come from the environment, never from `factory.toml`. Set them in your
+shell or a secrets manager:
+
+```bash
+export FACTORY_ADMIN_PASSWORD_HASH="$(factory hash-password)"   # prompts for a password twice
+export FACTORY_SECRET_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"  # optional; if unset, a key is generated under data/
+export ANTHROPIC_API_KEY="sk-ant-..."     # only if a role uses anthropic:
+export OPENAI_API_KEY="sk-..."            # only if a role uses openai:
+```
+
+`factory hash-password` needs an interactive terminal. The admin password
+lives only in the hash, and the admin username is `admin` by default (set in
+`[server]`). API keys stay in the host process. They never enter the sandbox.
+
+### 6. Start the factory
+
+```bash
+factory serve
+```
+
+Open <http://127.0.0.1:8000>, log in as the admin, and check the Issues page. `serve`
+starts the web UI and the orchestrator in one process. It binds to `127.0.0.1`
+by default. To reach it from another machine, put a TLS reverse proxy in front
+of it. Do not change the bind address without one.
+
+If you see `warning: no admin password hash configured`, step 5 was skipped.
+Set the variable and restart.
+
+### 7. File your first issue
+
+From the CLI, or in the web UI's New issue form:
+
+```bash
+factory issue create --target project --title "Login button ignores Enter key" --body "Pressing Enter on the login form does nothing."
+factory issue list
+factory issue show --target project --id 0001
+```
+
+CLI-created issues always start as `proposed`. Accept or reject them in the web
+UI. Acceptance is the human gate, and the orchestrator then picks the issue up.
+Review the agent's branch and its test output in the Review page, then approve
+and merge, request changes, or reject.
+
+### 8. Deploy changes to the factory (optional)
+
+The supervisor runs the live factory from `releases/<sha>/`, with a `current`
+symlink. After a merge to the `factory` target it builds a new release, runs
+the smoke test, restarts the service, polls `/healthz`, and rolls back on
+failure.
+
+```bash
+factory release <sha>        # bootstrap: build a release from a commit and point `current` at it
+factory supervise            # long-running deploy loop
+```
+
+You can skip this step while you learn the workflow. Nothing else depends on
+the supervisor.
+
+### Troubleshooting
+
+| Symptom | Likely cause |
+|---|---|
+| `LocalSandbox is unsandboxed; set FACTORY_ALLOW_UNSAFE=1` | `[sandbox] kind = "local"` without the opt-in variable. Use Docker, or set the variable for a trusted trial |
+| Nobody can log in | `FACTORY_ADMIN_PASSWORD_HASH` is unset or was generated in a different shell |
+| Runs fail with a provider error | the API key for that role's provider is missing from the environment of the `factory serve` process |
+| Runs stop on a budget limit | a `[budget]` cap was reached. Raise it in `factory.toml` |
+| `pytest` or smoke fails after a fresh clone | check the Python version (3.11+) and that you ran `pip install -e ".[dev]"` inside the venv |
+
+### Next steps
+
+- Read [DESIGN.md](DESIGN.md) for the trust boundary, state machine and
+  milestones.
+- Read [AGENTS.md](AGENTS.md) for the conventions agents follow in this repo.

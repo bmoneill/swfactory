@@ -4,7 +4,7 @@ from factory.agents.loop import run_agent
 from factory.agents.tools import ToolContext, execute
 from factory.core.config import from_dict
 from factory.core.models import Status
-from factory.llm.providers.fake import FakeLLM, call, calls, text
+from factory.llm.providers.fake import FakeLLM, call, text
 from factory.runtime import Factory, bootstrap_repos
 from factory.sandbox.local import LocalSandbox
 

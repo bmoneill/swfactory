@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from importlib.metadata import entry_points
-from typing import Callable
+from collections.abc import Callable
 
 from .base import LLMClient
 

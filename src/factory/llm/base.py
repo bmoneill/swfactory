@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import time
-from typing import Callable, Protocol, Sequence
+from typing import Protocol
+from collections.abc import Callable, Sequence
 
 from .pricing import priced
 from .types import LLMResponse, Message, ToolSpec, Usage

@@ -31,6 +31,7 @@ def test_role_allowlists_respect_remit():
 
 
 def test_no_tool_references_gate_states():
-    import inspect, factory.agents.tools as t
+    import inspect
+    import factory.agents.tools as t
     src = inspect.getsource(t)
     assert "Status.ACCEPTED" not in src and "Status.MERGED" not in src
