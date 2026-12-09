@@ -372,7 +372,7 @@ VIEWER_FORBIDDEN = [("/issues/new", {"target": "project", "title": "x"}), ("/iss
                     ("/issues/project/0001/request-changes", {"reason": "r"}),
                     ("/issues/project/0001/reject-review", {"reason": "r"}), ("/feedback/add", {"text": "t"}),
                     ("/feedback/1/dismiss", {}), ("/controls/pause", {"paused": "1"}),
-                    ("/controls/budget", {"max_cost_per_day": "1"}), ("/users/new", {}), ("/users/admin/access", {}),
+                    ("/controls/budget", {"max_cost_per_day": "1"}), ("/controls/restart", {}), ("/users/new", {}), ("/users/admin/access", {}),
                     ("/users/admin/email", {}), ("/users/admin/disabled", {}), ("/users/admin/resend", {})]
 
 

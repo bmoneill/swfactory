@@ -225,7 +225,16 @@ and merge, request changes, or reject.
 The supervisor runs the live factory from `releases/<sha>/`, with a `current`
 symlink. After a merge to the `factory` target it builds a new release, runs
 the smoke test, restarts the service, polls `/healthz`, and rolls back on
-failure.
+failure. While it works, a banner at the top of every page shows its progress
+and the page reloads when the new release is up.
+
+**Controls → Restart the factory** (permission `deploy.restart`) restarts the
+running release, for example to pick up changes to `factory.toml`. Runs in
+progress are interrupted: their issues are marked `blocked` and need to be
+re-accepted. Restart and deploy status need a supervisor that reports status;
+without one the button is disabled, and merging a factory issue warns that the
+merge may not be deployed. A supervisor started before this feature still
+deploys merges but reports nothing until it is restarted by hand.
 
 ```bash
 factory release <sha>        # bootstrap: build a release from a commit and point `current` at it

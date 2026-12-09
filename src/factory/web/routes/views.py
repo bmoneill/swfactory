@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
 from ...core.models import Status, human
 from ...core.statemachine import TransitionError
+from ...deploy.release import deploy_state, request_restart
 from ...orchestrator import artifacts as artifact_store
 from ...orchestrator.budget import LIMITS
 from ...orchestrator.merge import MergeError, merge_issue
@@ -227,7 +228,16 @@ async def approve(request: Request, target: str, iid: str, session=Depends(requi
         sha = merge_issue(request.app.state.fx, target, iid, f.get("sha", ""), human(session["user"]))
     except MergeError as e:
         return RedirectResponse(f"/issues/{target}/{iid}/review?err={_q(str(e)[:400])}", status_code=303)
-    return back(target, iid, msg=f"Merged; main is now {sha[:8]}")
+    fx = request.app.state.fx
+    note = f"Merged; main is now {sha[:8]}"
+    if fx.cfg.targets[target].is_factory:  # merge_issue has asked the supervisor to deploy it
+        request.app.state.auth.users.audit(human(session["user"]), "deploy_requested", sha[:12], f"issue {target}/{iid}")
+        if not deploy_state(fx.cfg.data_dir)["online"]:
+            return back(target, iid, err=note + ". No supervisor has reported status, so this merge may not be "
+                        "deployed: start one with `factory supervise`. A supervisor started before deploy status "
+                        "existed still deploys it, but must be restarted by hand to report progress.")
+        note += ". The factory is redeploying itself; progress is shown at the top of every page."
+    return back(target, iid, msg=note)
 
 
 def _q(s: str) -> str:
@@ -321,9 +331,36 @@ async def feedback_dismiss(request: Request, fid: int, session=Depends(require_p
 @router.get("/controls", response_class=HTMLResponse)
 def controls(request: Request, session=Depends(require_user)):
     fx = request.app.state.fx
+    in_progress = sum(len(store.list(Status.IN_PROGRESS)) for store in fx.stores.values())
     return render(request, "controls.html", session, paused=fx.budget.paused, release=fx.release,
                   limits={n: fx.budget.limit(n) for n in LIMITS}, cost_today=fx.db.cost_today(),
-                  err=request.query_params.get("err", ""))
+                  deploy=deploy_state(fx.cfg.data_dir), in_progress=in_progress,
+                  err=request.query_params.get("err", ""), msg=request.query_params.get("msg", ""))
+
+
+@router.get("/deploy/status")
+def deploy_status(request: Request, session=Depends(require_user)):
+    """Polled by the page banner: what the supervisor is doing, and which release this server is."""
+    fx = request.app.state.fx
+    return JSONResponse({**deploy_state(fx.cfg.data_dir), "release": fx.release},
+                        headers={"Cache-Control": "no-store"})
+
+
+@router.post("/controls/restart")
+async def restart(request: Request, session=Depends(require_perm("deploy.restart"))):
+    await form(request, session)
+    fx = request.app.state.fx
+    d = deploy_state(fx.cfg.data_dir)
+    if not d["online"]:
+        return RedirectResponse(f"/controls?err={_q('No supervisor has reported status, so the factory cannot be '
+                                                    'restarted from here. Start one with `factory supervise`, or '
+                                                    'restart an older one by hand so it reports status.')}",
+                                status_code=303)
+    if d["active"] or not request_restart(fx.cfg.data_dir, fx.release, by=human(session["user"])):
+        return RedirectResponse(f"/controls?err={_q('A deploy or restart is already in progress.')}", status_code=303)
+    request.app.state.auth.users.audit(human(session["user"]), "restart_requested", fx.release)
+    return RedirectResponse(f"/controls?msg={_q('Restart requested. The page will reload when the factory is back.')}",
+                            status_code=303)
 
 
 @router.post("/controls/pause")
