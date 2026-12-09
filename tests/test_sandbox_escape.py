@@ -15,7 +15,7 @@ from factory.orchestrator.scheduler import Scheduler
 from factory.runtime import Factory, bootstrap_repos
 from factory.sandbox.local import LocalSandbox
 from factory.smoke import _register_scripts, _seed
-from factory.vcs.git import git, init_bare
+from factory.vcs.git import GitError, git, init_bare
 from factory.vcs.worktree import CodeRepo, UnsafeWorktreeError
 
 
@@ -164,3 +164,18 @@ def test_context_builder_does_not_read_through_symlinks(tmp_path):
     assert "docs/ok.md: Fine doc" in everything
     text, files = code_map(root)
     assert not any(f.startswith("outside/") for f in files)
+
+
+def test_worktree_left_by_a_killed_run_does_not_block_the_branch(repo):
+    # simulate a factory that died mid-run: the worktree and its branch registration are still there
+    cm = repo.worktree("agent/stale", repo.main_ref)
+    stale = cm.__enter__()
+    repo._gitdirs.clear()  # a new process knows nothing about it
+    with repo.worktree("agent/stale", repo.main_ref) as wt:
+        assert wt != stale and not stale.exists()
+    # a worktree this process still owns is never reaped
+    with repo.worktree("agent/live", repo.main_ref) as live:
+        with pytest.raises(GitError):
+            with repo.worktree("agent/live", repo.main_ref):
+                pass
+        assert live.exists()

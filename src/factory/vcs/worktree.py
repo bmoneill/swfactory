@@ -54,6 +54,21 @@ class CodeRepo:
         return f"origin/{self.main}"
 
     # ---- worktrees
+    def _reap_stale(self, branch: str) -> None:
+        """Remove worktrees of `branch` that no live run in this process owns. A killed or crashed factory never
+        ran the cleanup below, and git refuses to check a branch out in two worktrees. Caller holds the lock."""
+        listing = git("worktree", "list", "--porcelain", cwd=self.path, check=False)
+        for block in listing.split("\n\n"):
+            fields = dict(line.split(" ", 1) for line in block.splitlines() if " " in line)
+            if fields.get("branch") != f"refs/heads/{branch}" or "worktree" not in fields:
+                continue
+            stale = Path(fields["worktree"]).resolve()
+            if stale in self._gitdirs or stale == self.path.resolve():
+                continue
+            shutil.rmtree(stale, ignore_errors=True)
+            git("worktree", "prune", cwd=self.path, check=False)
+            git("worktree", "remove", "--force", str(stale), cwd=self.path, check=False)
+
     @contextmanager
     def worktree(self, branch: str | None = None, start: str | None = None):
         """Yield a fresh worktree path. With `branch`, creates/resets that local branch at `start`;
@@ -62,6 +77,7 @@ class CodeRepo:
         path = (self.work_dir / uuid.uuid4().hex[:10]).resolve()
         with self._lock:
             if branch:
+                self._reap_stale(branch)
                 git("worktree", "add", "-q", "-B", branch, str(path), start, cwd=self.path)
             else:
                 git("worktree", "add", "-q", "--detach", str(path), start, cwd=self.path)
