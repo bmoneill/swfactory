@@ -116,7 +116,7 @@ def dashboard(request: Request, session=Depends(require_user)):
 
 @router.get("/issues", response_class=HTMLResponse)
 def issues_list(request: Request, session=Depends(require_user), target: str = "", status: str = "",
-                origin: str = "", q: str = ""):
+                origin: str = "", q: str = "", sort: str = "created", dir: str = "desc"):
     fx = request.app.state.fx
     rows = []
     for name, store in fx.stores.items():
@@ -130,10 +130,17 @@ def issues_list(request: Request, session=Depends(require_user), target: str = "
             if q and q.lower() not in (i.title + " " + i.body).lower():
                 continue
             rows.append(i)
-    rows.sort(key=lambda i: (i.created, i.id), reverse=True)
+    costs = {(i.target, i.id): fx.db.issue_cost(i.target, i.id) for i in rows}
+    keys = {"id": lambda i: (len(i.id), i.id), "target": lambda i: i.target, "title": lambda i: i.title.lower(),
+            "status": lambda i: i.status.value, "origin": lambda i: i.origin,
+            "cost": lambda i: costs[(i.target, i.id)], "created": lambda i: i.created}
+    sort = sort if sort in keys else "created"
+    dir = "asc" if dir == "asc" else "desc"
+    rows.sort(key=lambda i: (i.created, i.id), reverse=True)  # stable base order for ties
+    rows.sort(key=keys[sort], reverse=dir == "desc")
     return render(request, "issues.html", session, issues=rows, statuses=[s.value for s in Status],
                   targets=list(fx.stores), f={"target": target, "status": status, "origin": origin, "q": q},
-                  costs={(i.target, i.id): fx.db.issue_cost(i.target, i.id) for i in rows})
+                  costs=costs, sort=sort, dir=dir)
 
 
 @router.get("/issues/new", response_class=HTMLResponse)
@@ -285,7 +292,9 @@ async def reject_review(request: Request, target: str, iid: str, session=Depends
 # ---------------------------------------------------------------- runs
 @router.get("/runs", response_class=HTMLResponse)
 def runs_list(request: Request, session=Depends(require_user)):
-    return render(request, "runs.html", session, runs=request.app.state.fx.db.list_runs(limit=200))
+    fx = request.app.state.fx
+    titles = {(n, i.id): i.title for n, st in fx.stores.items() for i in st.list()}
+    return render(request, "runs.html", session, runs=fx.db.list_runs(limit=200), titles=titles)
 
 
 @router.get("/runs/{run_id}", response_class=HTMLResponse)

@@ -106,3 +106,26 @@ def test_dashboard_attention_and_recent(client):
     recent = html.split("Recent issues")[1]
     assert "Proposed one" in recent and "Accepted one" in recent
     assert "Accepted one" in client.get("/issues").text
+
+
+def test_issue_list_sorting_and_runs_page_links(client):
+    login(client)
+    csrf = token(client.get("/issues/new").text)
+    for title in ("Banana", "apple", "Cherry"):
+        client.post("/issues/new", data={"target": "project", "title": title, "body": "b", "csrf": csrf})
+
+    def order(qs):
+        html = client.get("/issues" + qs).text
+        return [t for t in ("Banana", "apple", "Cherry") if t in html], sorted(
+            ("Banana", "apple", "Cherry"), key=html.index)
+
+    assert order("?sort=title&dir=asc")[1] == ["apple", "Banana", "Cherry"]
+    assert order("?sort=title&dir=desc")[1] == ["Cherry", "Banana", "apple"]
+    assert client.get("/issues?sort=bogus&dir=sideways").status_code == 200
+    assert "sort=title" in client.get("/issues").text  # header links
+
+    rid = client.fx.db.create_run(target="project", issue_id="1", role="implement", model="fake:x")
+    html = client.get("/runs").text
+    assert '/issues/project/1"' in html and "implement" in html
+    client.fx.db.finish_run(rid, outcome="ok", summary="Added the widget")
+    assert "Added the widget" in client.get("/runs").text
