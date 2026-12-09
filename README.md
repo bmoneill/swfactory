@@ -22,61 +22,27 @@ experiences and improve its processes over time.
 
 ## SDLC
 
-Every issue moves through the same path. Humans decide at two gates (marked
-with `{{ }}`); everything else is performed by agents or the orchestrator. The
-state names match `src/factory/core/statemachine.py`.
+Each box is a stage in an issue's lifecycle. Arrows are the transitions, and
+the labels show who triggers them. Only humans accept and merge issues.
 
 ```mermaid
 flowchart TD
-    subgraph Intake
-        H["Human creates issue"]
-        AG["Agent calls create_issue"]
-        RT["Retro files improvement issue"]
-    end
-
-    H --> P
-    AG --> P
-    RT --> P
-    P(["proposed"]) --> TR["Triage agent adds advisory note"]
-    TR --> G1{{"Gate 1: human accept or reject"}}
-    G1 -->|reject| REJ1(["rejected"])
-    G1 -->|accept| ACC(["accepted"])
-
-    ACC --> CLAIM["Orchestrator claims issue and creates worktree on agent/id-slug"]
-    CLAIM --> IP(["in_progress"])
-    IP --> PLAN["Implement agent posts plan, edits files and commits"]
-    PLAN -->|ask_question| NI(["needs_info"])
-    NI -->|human answers| ACC
-
-    PLAN --> TEST{"test_cmd passes?"}
-    TEST -->|no, attempts left| PLAN
-    TEST -->|no, attempts exhausted| BLK(["blocked"])
-    BLK -->|human accepts again, requests changes or rejects| ACC
-    TEST -->|yes| PUSH["Push branch and record head SHA"]
-
-    PUSH --> IR(["in_review"])
-    IR --> REV["Review agent posts advisory notes on the diff"]
-    IR --> G2{{"Gate 2: human review"}}
-    G2 -->|request changes| CR(["changes_requested"])
-    CR --> IP
-    G2 -->|reject| REJ2(["rejected"])
-    G2 -->|approve and merge| MERGE["Server checks head SHA, merges onto main, reruns tests, fast-forwards main"]
-    MERGE --> MRG(["merged"])
-
-    MRG -->|target is factory| DEP["Supervisor builds release, runs smoke test, switches current"]
-    DEP -->|health check fails| RB["Roll back to last good release"]
-
-    MRG -.->|feedback and run logs| RT
-    REV -.->|feedback| RT
+    P["Proposed"] -->|human accepts| A["Accepted"]
+    P -->|human rejects| R(["Rejected"])
+    A -->|orchestrator starts agent| I["In progress"]
+    I -->|tests pass| V["In review"]
+    I -->|agent asks question| N["Needs info"]
+    N -->|human answers| A
+    I -->|retries exhausted| B["Blocked"]
+    B -->|human accepts again| A
+    V -->|human requests changes| I
+    V -->|human rejects| R
+    V -->|human approves and merges| M["Merged"]
+    M -->|factory target only| D["Deployed"]
 ```
 
-Key rules the diagram encodes:
-
-- Only a human can move an issue to `accepted` or `merged`. Agents create
-  issues only as `proposed`, and the CLI can do the same.
-- Agent-created issues are capped per day, and Retro issues go through Gate 1
-  like any other issue.
-- The merge step refuses to proceed if the branch was pushed after review.
+Agents create new issues only as `proposed`, so a human always accepts work
+before an agent starts on it.
 
 ## Setup
 
