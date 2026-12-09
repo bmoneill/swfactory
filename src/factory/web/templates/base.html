@@ -3,21 +3,39 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <script src="https://unpkg.com/htmx.org@2.0.4" defer></script>
 <style>
- :root{--bg:#fafafa;--fg:#1c1c1e;--mut:#6b6b70;--line:#e2e2e6;--acc:#2f5fd0;--bad:#c0392b;--ok:#1e8e4e;--warn:#b7791f;--card:#fff}
- @media (prefers-color-scheme:dark){:root{--bg:#141416;--fg:#ececf0;--mut:#9a9aa2;--line:#2c2c31;--acc:#7da2ff;--card:#1c1c20;--bad:#ff7b6b;--ok:#4fd18b;--warn:#e6b450}}
- body{font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--fg);margin:0}
- nav{display:flex;gap:1rem;padding:.7rem 1rem;border-bottom:1px solid var(--line);background:var(--card);flex-wrap:wrap;align-items:center}
- nav a{color:var(--fg);text-decoration:none;font-weight:500} nav .sp{flex:1}
+ :root{--bg:#f6f8fa;--fg:#1f2328;--mut:#656d76;--line:#d0d7de;--acc:#0969da;--bad:#cf222e;--ok:#1a7f37;--warn:#9a6700;--card:#fff;--head:#f6f8fa;--nav:#24292f;--navfg:#fff}
+ @media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#8d96a0;--line:#30363d;--acc:#4493f8;--card:#161b22;--head:#161b22;--nav:#010409;--bad:#f85149;--ok:#3fb950;--warn:#d29922}}
+ *{box-sizing:border-box}
+ body{font:14px/1.5 system-ui,"Segoe UI",Helvetica,Arial,sans-serif;background:var(--bg);color:var(--fg);margin:0;-webkit-text-size-adjust:100%}
+ nav{display:flex;gap:.25rem 1rem;padding:.6rem 1rem;background:var(--nav);flex-wrap:wrap;align-items:center}
+ nav a,nav strong,nav .mut{color:var(--navfg);text-decoration:none;font-weight:600;opacity:.85} nav a:hover{opacity:1} nav strong{opacity:1;margin-right:.5rem} nav .mut{font-weight:400}
+ nav .sp{flex:1} nav button{background:transparent;color:var(--navfg);border-color:#6e7681;padding:.15rem .6rem}
  main{max-width:1000px;margin:0 auto;padding:1rem}
- a{color:var(--acc)} table{width:100%;border-collapse:collapse} td,th{padding:.4rem .5rem;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
- .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:.8rem 1rem;margin:.8rem 0}
- .tag{display:inline-block;padding:0 .5rem;border-radius:99px;border:1px solid var(--line);font-size:12px;color:var(--mut)}
+ h1{font-size:1.6rem;font-weight:600;margin:.5rem 0 1rem;padding-bottom:.4rem;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+ h2{font-size:1.2rem;font-weight:600;margin:1.5rem 0 .5rem}
+ a{color:var(--acc);text-decoration:none} a:hover{text-decoration:underline}
+ table{width:100%;border-collapse:separate;border-spacing:0;background:var(--card);border:1px solid var(--line);border-radius:6px;display:block;overflow-x:auto;white-space:nowrap}
+ td,th{padding:.5rem .8rem;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+ tr:last-child td{border-bottom:0} th{background:var(--head);font-weight:600;font-size:13px}
+ td:nth-child(n){white-space:normal;min-width:4rem}
+ .card{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:.8rem 1rem;margin:.8rem 0}
+ .tag{display:inline-block;padding:0 .6rem;border-radius:99px;border:1px solid var(--line);font-size:12px;font-weight:500;color:var(--mut)}
  .bad{color:var(--bad)} .ok{color:var(--ok)} .warn{color:var(--warn)} .mut{color:var(--mut)}
- input,select,textarea,button{font:inherit;padding:.35rem .5rem;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg)}
- textarea{width:100%;box-sizing:border-box;min-height:6rem} button{cursor:pointer} button.primary{background:var(--acc);color:#fff;border-color:var(--acc)} button.danger{color:var(--bad)}
- pre{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:.6rem;overflow:auto;font-size:13px;white-space:pre-wrap;word-break:break-word}
+ input,select,textarea,button{font:inherit;padding:.3rem .7rem;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg);max-width:100%}
+ input:focus,select:focus,textarea:focus{outline:2px solid var(--acc);outline-offset:-1px}
+ textarea{width:100%;min-height:6rem}
+ button,summary.btn{cursor:pointer;background:var(--head);font-weight:500;display:inline-block;border:1px solid var(--line);border-radius:6px;padding:.3rem .8rem}
+ button:hover,summary.btn:hover{border-color:var(--mut)}
+ button.primary{background:var(--ok);color:#fff;border-color:transparent} button.danger{color:var(--bad)}
+ code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+ pre{background:var(--head);border:1px solid var(--line);border-radius:6px;padding:.7rem;overflow:auto;font-size:12.5px;white-space:pre-wrap;word-break:break-word;margin:.5rem 0}
  .diff .add{color:var(--ok)} .diff .del{color:var(--bad)} .diff .hunk{color:var(--acc)}
- form.inline{display:inline} .flash{padding:.5rem .8rem;border-radius:6px;margin:.5rem 0;border:1px solid var(--line)}
+ form.inline{display:inline} .flash{padding:.6rem .9rem;border-radius:6px;margin:.5rem 0;border:1px solid var(--line);background:var(--card)}
+ details.ctx>summary{list-style:none;margin:.4rem 0} details.ctx>summary::-webkit-details-marker{display:none}
+ details.ctx[open]>summary.btn{background:var(--card)}
+ details.ctx .show-closed{display:inline} details.ctx .show-open{display:none}
+ details.ctx[open] .show-closed{display:none} details.ctx[open] .show-open{display:inline}
+ @media (max-width:600px){main{padding:.7rem} nav .sp{flex-basis:100%;height:0} input:not([type=hidden]),select{width:100%;margin:.15rem 0} form.inline input{width:auto} h1{font-size:1.35rem}}
 </style></head><body>
 {% if session %}<nav><strong>Software Factory</strong><a href="/">Dashboard</a><a href="/issues">Issues</a><a href="/issues/new">New issue</a><a href="/runs">Runs</a><a href="/feedback">Feedback</a><a href="/controls">Controls</a><span class="sp"></span>
 <span class="mut">{{ session.user }}</span><form method="post" action="/logout" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Log out</button></form></nav>{% endif %}
