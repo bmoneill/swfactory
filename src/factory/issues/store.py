@@ -9,18 +9,18 @@ import fcntl
 import re
 import threading
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 
 import yaml
 
 from ..core.models import Comment, Issue, Status, actor_class
 from ..core.statemachine import check_create, check_transition
-from ..vcs.git import git, git_ok
+from ..vcs.git import git
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def slugify(text: str, n: int = 40) -> str:

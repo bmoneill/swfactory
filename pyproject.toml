@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 dependencies = ["fastapi", "jinja2", "argon2-cffi", "itsdangerous", "httpx", "python-multipart", "uvicorn", "pyyaml"]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "ruff"]
 
 [project.scripts]
 factory = "factory.cli:main"
@@ -23,3 +23,15 @@ factory = ["agents/prompts/*.md", "web/templates/*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP"]
+ignore = [
+  "E501", "E741", "B008",  # long lines, `l` names, Depends() defaults
+  "B904", "B007", "F841", "E731", "UP007", "UP042",  # existing findings; tighten later
+]

@@ -8,7 +8,7 @@ import os
 import sys
 
 from .core.config import load_config
-from .core.models import Status, human
+from .core.models import human
 
 
 def _fx(args):

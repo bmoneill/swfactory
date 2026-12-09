@@ -5,9 +5,8 @@ import secrets
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from ...core.config import ROLES
 from ...core.models import Status, human
-from ...core.statemachine import OPEN_STATES, TransitionError
+from ...core.statemachine import TransitionError
 from ...orchestrator.budget import LIMITS
 from ...orchestrator.merge import MergeError, merge_issue
 from ..auth import PRE_CSRF_COOKIE, SESSION_COOKIE, check_csrf, require_user

@@ -1,4 +1,4 @@
-from factory.agents.context import ContextBuilder, Layer, assemble, code_map
+from factory.agents.context import ContextBuilder, Layer, assemble
 from factory.core.config import TargetConfig
 from factory.core.models import Issue, Status
 

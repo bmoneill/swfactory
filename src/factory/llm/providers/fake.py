@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import itertools
-from typing import Callable, Sequence
+from collections.abc import Callable, Sequence
 
 from ..registry import register
-from ..types import LLMResponse, Message, TextBlock, ToolCall, ToolSpec, Usage
+from ..types import LLMResponse, Message, TextBlock, ToolCall, Usage
 
 _ids = itertools.count(1)
 
