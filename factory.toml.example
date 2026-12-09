@@ -30,10 +30,10 @@ max_steps = 60
 retro_interval_hours = 24
 
 [sandbox]
-kind = "docker"             # "local" is unsandboxed and refuses to run without FACTORY_ALLOW_UNSAFE=1
-image = "python:3.12-slim"
-network = "none"            # agents install dependencies into a workspace venv (see implement.md): that needs
-                            # network access, e.g. "bridge" (or a network that only reaches a package mirror)
+kind = "docker"                  # "local" is unsandboxed and refuses to run without FACTORY_ALLOW_UNSAFE=1
+image = "factory-sandbox:latest" # build first: docker build -t factory-sandbox:latest -f docker/sandbox.Dockerfile .
+network = "none"                 # agents install dependencies into a workspace venv (see implement.md): that needs
+                                 # network access, e.g. "bridge" (or a network that only reaches a package mirror)
 
 [deploy]
 enabled = true
@@ -52,7 +52,7 @@ protected_paths = []
 [targets.factory]
 code_repo   = "/srv/repos/factory.git"
 issues_repo = "/srv/repos/factory-issues.git"
-test_cmd    = "pytest -q && python -m factory.smoke"
+test_cmd    = "python -m venv .venv && pip install -q -e '.[dev]' && pytest -q && python -m factory.smoke"
 protected_paths = ["src/factory/core/statemachine.py", "src/factory/web/auth.py",
                    "src/factory/sandbox/", "src/factory/orchestrator/budget.py",
                    "src/factory/agents/prompts/common.md", "src/factory/deploy/"]
