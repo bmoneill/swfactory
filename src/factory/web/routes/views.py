@@ -12,6 +12,7 @@ from ...orchestrator.budget import LIMITS
 from ...orchestrator.merge import MergeError, merge_issue
 from ...sandbox.base import SandboxError, confine
 from ..auth import PRE_CSRF_COOKIE, SESSION_COOKIE, check_csrf, require_user
+from ..issue_view import build_timeline, is_live, run_rows
 
 router = APIRouter()
 
@@ -49,7 +50,8 @@ def get_issue(request: Request, target: str, iid: str):
 
 def back(target: str, iid: str, msg: str = "", err: str = ""):
     from urllib.parse import quote
-    q = (f"?msg={quote(msg)}" if msg else "") + (f"?err={quote(err)}" if err else "")
+    q = "&".join(p for p in (f"msg={quote(msg)}" if msg else "", f"err={quote(err)}" if err else "") if p)
+    q = f"?{q}" if q else ""
     return RedirectResponse(f"/issues/{target}/{iid}{q}", status_code=303)
 
 
@@ -169,20 +171,31 @@ async def new_issue(request: Request, session=Depends(require_user)):
 def issue_detail(request: Request, target: str, iid: str, session=Depends(require_user)):
     fx = request.app.state.fx
     issue = get_issue(request, target, iid)
-    store = fx.stores[target]
-    bodies = {c.n: c for c in issue.comments}
-    timeline = []
-    for h in store.history(iid):
-        t = h["trailers"]
-        entry = {"date": h["date"], "actor": t.get("Actor", ""), "action": t.get("Action", ""),
-                 "from": t.get("From", ""), "to": t.get("To", ""), "reason": t.get("Reason", ""),
-                 "run": t.get("Run", ""), "sha": h["sha"][:8], "comment": None}
-        if t.get("Comment"):
-            entry["comment"] = bodies.get(int(t["Comment"]))
-        timeline.append(entry)
-    return render(request, "issue.html", session, issue=issue, timeline=timeline,
-                  runs=fx.db.list_runs(target=target, issue_id=iid), cost=fx.db.issue_cost(target, iid),
+    runs = fx.db.list_runs(target=target, issue_id=iid)
+    questions = [c for c in issue.comments if c.kind == "question"]
+    return render(request, "issue.html", session, issue=issue, timeline=build_timeline(fx.stores[target], issue, runs),
+                  runs=run_rows(runs), cost=fx.db.issue_cost(target, iid), question=questions[-1] if questions else None,
                   msg=request.query_params.get("msg", ""), err=request.query_params.get("err", ""))
+
+
+LIVE_PARTS = {"header": "_issue_header.html", "timeline": "_issue_timeline.html", "runs": "_issue_runs.html"}
+
+
+@router.get("/issues/{target}/{iid}/live/{part}", response_class=HTMLResponse)
+def issue_live(request: Request, target: str, iid: str, part: str, session=Depends(require_user)):
+    """HTML fragments polled by the issue page (see static/live.js). `X-Live-Done: 1` tells it to stop polling."""
+    if part not in LIVE_PARTS:
+        raise HTTPException(404)
+    fx = request.app.state.fx
+    issue = get_issue(request, target, iid)
+    runs = fx.db.list_runs(target=target, issue_id=iid)
+    resp = render(request, LIVE_PARTS[part], session, issue=issue, cost=fx.db.issue_cost(target, iid),
+                  timeline=build_timeline(fx.stores[target], issue, runs) if part == "timeline" else [],
+                  runs=run_rows(runs))
+    resp.headers["Cache-Control"] = "no-store"
+    if not is_live(issue, runs):
+        resp.headers["X-Live-Done"] = "1"
+    return resp
 
 
 def _human_transition(request, session, target, iid, to: Status, reason: str = "", comment_kind: str = ""):

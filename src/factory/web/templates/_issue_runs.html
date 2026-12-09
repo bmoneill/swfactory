@@ -1,0 +1,16 @@
+{% from "_ui.html" import role, outcome, empty %}
+{% if runs %}<ul class="list runs">{% for r in runs %}
+<li class="run-row">
+  <div class="run-main">
+    <span class="run-tags">{{ role(r.role) }} {{ outcome(r) }}</span>
+    <a class="run-line" href="/runs/{{ r.id }}" title="{{ r.line }}">{{ r.line }}</a>
+    <span class="run-meta mut sm">
+      <span title="{{ r.started }}">{{ r.started|ago }}</span>
+      <span>{{ duration(r.started, r.finished) }}</span>
+      <span class="num">{{ r.cost|money }}</span>
+      <a href="/runs/{{ r.id }}" title="{{ r.id }}">View run &rarr;</a>
+    </span>
+  </div>
+  {% if r.full %}<details class="raw" id="runsum-{{ r.id }}"><summary>Show full summary</summary><div class="raw-body"><pre>{{ r.full }}</pre></div></details>{% endif %}
+</li>{% endfor %}</ul>
+{% else %}{{ empty("No runs yet. An agent run will appear here as soon as work starts.") }}{% endif %}
