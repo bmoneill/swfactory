@@ -157,6 +157,9 @@ async def resend(request: Request):
 @router.post("/logout")
 async def logout(request: Request, session=Depends(require_user_pending)):
     await form(request, session)
+    auth = request.app.state.auth
+    auth.end_session(session)
+    auth.users.audit(f"human:{session['user']}", "logout", session["user"])
     resp = RedirectResponse("/login", status_code=303)
     resp.delete_cookie(SESSION_COOKIE)
     return resp
@@ -302,7 +305,7 @@ async def user_resend(request: Request, name: str, session=Depends(require_perm(
     except UserError as e:
         return _to(f"/users/{u.username}", err=str(e))
     if not sent:
-        return _to(f"/users/{u.username}", err="The email could not be sent. Try again.")
+        return _to(f"/users/{u.username}", err="The email could not be sent, so nothing was changed. Try again.")
     return _to(f"/users/{u.username}", msg="A new temporary password was emailed. Their old password and sessions no longer work.")
 
 

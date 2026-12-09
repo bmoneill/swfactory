@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS login_challenges(
 CREATE INDEX IF NOT EXISTS challenges_user ON login_challenges(user_id);
 CREATE TABLE IF NOT EXISTS audit(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, actor TEXT, action TEXT, subject TEXT, detail TEXT);
+CREATE TABLE IF NOT EXISTS revoked_sessions(sid TEXT PRIMARY KEY, expires REAL);
 """
 
 FEEDBACK_CATEGORIES = ("tool_problem", "prompt_unclear", "missing_context",

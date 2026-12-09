@@ -473,6 +473,43 @@ def test_admin_reset_signs_the_user_out_and_forces_a_change(client):
     assert login(other(client), temp_pw(client), user="bob").headers["location"] == "/account"
 
 
+def test_a_failed_reset_email_changes_nothing(client, monkeypatch):
+    login(client)
+    bob = ready_user(client)
+    mailer = client.app.state.auth.mailer
+    real = mailer.send
+    monkeypatch.setattr(mailer, "send", lambda *a: (_ for _ in ()).throw(MailError("down")))
+    csrf = token(client.get("/users/bob").text)
+    r = client.post("/users/bob/resend", data={"csrf": csrf})
+    assert "nothing%20was%20changed" in r.headers["location"]
+    assert bob.get("/").status_code == 200                                    # still signed in
+    monkeypatch.setattr(mailer, "send", real)                                 # mail works again for the code
+    assert login(other(client), "a-good-long-password", user="bob").headers["location"] == "/"
+    assert not client.app.state.auth.users.by_name("bob").must_change
+
+
+def test_an_invite_that_never_went_out_cannot_be_signed_in_to(client, monkeypatch):
+    login(client)
+    monkeypatch.setattr(client.app.state.auth.mailer, "send", lambda *a: (_ for _ in ()).throw(MailError("down")))
+    invite(client)
+    auth = client.app.state.auth
+    assert auth.users.by_name("bob").password_hash == ""
+    assert auth.check_password("bob", "") is None and auth.check_password("bob", "anything") is None
+
+
+def test_logout_ends_the_session_on_the_server(client):
+    login(client)
+    stolen = other(client)
+    stolen.cookies.set("factory_session", client.cookies.get("factory_session"))
+    second = other(client)
+    login(second)                                                             # another device, same user
+    assert stolen.get("/").status_code == 200
+    client.post("/logout", data={"csrf": token(client.get("/").text)})
+    assert stolen.get("/").status_code == 303                                 # a copied cookie stops working
+    assert second.get("/").status_code == 200                                 # other sessions are left alone
+    assert "logout" in db_dump(client)
+
+
 def test_changing_the_password_needs_the_current_one_and_is_rate_limited(client):
     login(client)
     csrf = token(client.get("/account").text)
@@ -627,3 +664,22 @@ issues_repo = "{tmp_path}/i.git"
     assert "no such user" in capsys.readouterr().err
     msgs = [json.loads(f.read_text()) for f in (tmp_path / "d" / "outbox").glob("*.json")]
     assert len(msgs) == 2 and all("Temporary password" in m["body"] for m in msgs)
+
+
+def test_cli_create_without_a_mailer_creates_nobody(tmp_path, capsys):
+    from factory import cli
+    (tmp_path / "factory.toml").write_text(f"""
+[server]
+data_dir = "d"
+[email]
+kind = "outbox"
+[sandbox]
+kind = "local"
+[targets.project]
+code_repo = "{tmp_path}/c.git"
+issues_repo = "{tmp_path}/i.git"
+""")
+    run = lambda *a: cli.main(["--config", str(tmp_path / "factory.toml"), "user", *a])
+    assert run("create", "alice", "--email", "alice@example.com") == 2          # no server.public_url
+    assert "server.public_url" in capsys.readouterr().err
+    assert run("list") == 0 and "alice" not in capsys.readouterr().out

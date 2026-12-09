@@ -248,6 +248,18 @@ class UserStore:
                 return "locked", None
         return "bad", None
 
+    # ---- signed-out sessions
+    def revoke_session(self, sid: str, until: float) -> None:
+        """Remember that session `sid` was signed out, until its cookie would have expired anyway."""
+        t = time.time()
+        with self.db._c() as c:
+            c.execute("DELETE FROM revoked_sessions WHERE expires < ?", (t,))
+            c.execute("INSERT OR REPLACE INTO revoked_sessions(sid, expires) VALUES(?,?)", (sid, until))
+
+    def session_revoked(self, sid: str) -> bool:
+        with self.db._c() as c:
+            return c.execute("SELECT 1 FROM revoked_sessions WHERE sid=?", (sid,)).fetchone() is not None
+
     # ---- audit
     def audit(self, actor: str, action: str, subject: str = "", detail: str = "") -> None:
         with self.db._c() as c:

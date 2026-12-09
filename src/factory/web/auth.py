@@ -103,8 +103,9 @@ class Auth:
         """The user if the credentials are right and the account may sign in. Unknown and disabled users cost the
         same hashing work as real ones, so response time does not reveal which usernames exist."""
         u = self.users.by_name(username)
-        ok = verify_password(u.password_hash if u and not u.disabled else _dummy_hash(), password)
-        if not (u and ok) or u.disabled or u.temp_expired:
+        usable = u and not u.disabled and u.password_hash  # an invited user whose email never went out has no hash
+        ok = verify_password(u.password_hash if usable else _dummy_hash(), password)
+        if not (usable and ok) or u.temp_expired:
             return None
         return u
 
@@ -123,12 +124,12 @@ class Auth:
     def invite(self, user: User, actor: str, *, reset: bool = False) -> bool:
         """Give `user` a fresh temporary password and email it with the sign-in link. The password exists only in
         this function and the message: it is never returned, stored in plaintext, logged or audited.
-        Returns whether the email went out; if not, the admin can resend."""
+        Returns whether the email went out. The new password replaces the old one (ending the user's sessions) only
+        after it was sent, so a failed send changes nothing but the invite state, and the admin can resend."""
         if not self.public_url:
             raise UserError("server.public_url is not set, so there is no sign-in link to send")
         pw = temp_password(self.cfg.min_password_length)
-        self.users.set_password(user.id, hash_password(pw), must_change=True,
-                                temp_expires=time.time() + self.cfg.temp_password_hours * 3600)
+        hashed = hash_password(pw)
         subject, body = invite_message(self.title, user.username, pw, f"{self.public_url}/login",
                                        self.cfg.temp_password_hours)
         try:
@@ -137,6 +138,8 @@ class Auth:
             self.users.set_invite_state(user.id, "failed")
             self.users.audit(actor, "invite_failed", user.username, str(e))
             return False
+        self.users.set_password(user.id, hashed, must_change=True,
+                                temp_expires=time.time() + self.cfg.temp_password_hours * 3600)
         self.users.set_invite_state(user.id, "sent")
         self.users.audit(actor, "password_reset_sent" if reset else "invite_sent", user.username)
         return True
@@ -215,7 +218,7 @@ class Auth:
     def new_session(self, user: User) -> str:
         self.users.touch_login(user.id)
         return self.ser.dumps({"uid": user.id, "user": user.username, "epoch": user.epoch,
-                               "csrf": secrets.token_urlsafe(24)})
+                               "sid": secrets.token_urlsafe(18), "csrf": secrets.token_urlsafe(24)})
 
     def read(self, request: Request) -> dict | None:
         """The signed-in session, or None. The user's state is read from the database on every request, so a
@@ -226,12 +229,17 @@ class Auth:
         try:
             p = self.ser.loads(tok, max_age=MAX_AGE)
             u = self.users.get(p["uid"])
-            if not u or u.disabled or u.epoch != p["epoch"]:
+            if not u or u.disabled or u.epoch != p["epoch"] or self.users.session_revoked(p["sid"]):
                 return None
             return {"uid": u.id, "user": u.username, "email": u.email, "csrf": p["csrf"], "perms": u.perms,
-                    "must_change": u.must_change, "role": u.role}
+                    "must_change": u.must_change, "role": u.role, "sid": p["sid"]}
         except (BadSignature, KeyError, TypeError):
             return None
+
+    def end_session(self, session: dict) -> None:
+        """Sign this one session out on the server too, so a copy of its cookie stops working. The user's other
+        sessions are left alone."""
+        self.users.revoke_session(session["sid"], time.time() + MAX_AGE)
 
     def set_cookie(self, response, token: str) -> None:
         response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="strict", secure=self.secure,

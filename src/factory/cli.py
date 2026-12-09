@@ -108,6 +108,10 @@ def cmd_user(args) -> int:
             if not args.email:
                 print("error: --email is required", file=sys.stderr)
                 return 2
+            if not auth.mailer.configured or not cfg.server.public_url:  # check before the user exists
+                print("error: new users are invited by email: configure [email] and server.public_url first",
+                      file=sys.stderr)
+                return 2
             u = users.create(args.name, args.email, ROLES[args.role or "viewer"], password_hash="", created_by=actor,
                              must_change=True)
             users.audit(actor, "user_created", u.username, f"role={u.role}")
@@ -119,7 +123,7 @@ def cmd_user(args) -> int:
             print(f"error: no such user: {args.name}", file=sys.stderr)
             return 1
         if args.action == "invite":
-            print("invite sent" if auth.invite(u, actor, reset=True) else "the invitation email failed")
+            print("invite sent" if auth.invite(u, actor, reset=True) else "the invitation email failed; nothing was changed")
         elif args.action == "set-password":
             pw = getpass.getpass("New password: ")
             if pw != getpass.getpass("Again: "):
