@@ -1,0 +1,10 @@
+{#- Shared UI macros. Usage: {% from "_ui.html" import pill, status, role, outcome, category, running, avatar, empty %} -#}
+{% macro running() %}<span class="ellipsis" role="img" aria-label="In progress"><i></i><i></i><i></i></span>{% endmacro %}
+{% macro pill(label, tone='gray', live=False) %}<span class="pill t-{{ tone }}">{{ label }}{% if live %}{{ running() }}{% endif %}</span>{% endmacro %}
+{% macro status(s) %}{{ pill(s|status_label, s|status_tone, live=(s.value if s.value is defined else s) == 'in_progress') }}{% endmacro %}
+{% macro role(r) %}{{ pill(r|role_label, r|role_tone) }}{% endmacro %}
+{#- run: a runs row (dict) or an outcome key. Shows an animated bar trio while the run is still going. -#}
+{% macro outcome(run) %}{% set k = run|run_outcome if run is mapping else run %}{{ pill(k|outcome_label, k|outcome_tone, live=(k == 'running')) }}{% endmacro %}
+{% macro category(c) %}{{ pill(c|category_label, c|category_tone) }}{% endmacro %}
+{% macro avatar(actor, big=False) %}{% set n = actor|actor_label %}<span class="avatar t-{{ actor|actor_tone }}{{ ' lg' if big }}" title="{{ n }}">{{ n[:1]|upper }}</span>{% endmacro %}
+{% macro empty(text) %}<div class="empty">{{ text }}</div>{% endmacro %}

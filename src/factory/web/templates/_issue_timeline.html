@@ -1,0 +1,27 @@
+{% from "_ui.html" import status, pill, role, outcome, avatar, empty %}
+{% if timeline %}<ol class="timeline tl">{% for e in timeline %}
+<li class="t-{{ e.tone }}">
+  <div class="tl-head">{{ avatar(e.actor) }}<strong>{{ e.actor|actor_label }}</strong>
+    {% if e.kind == 'run' %}<span class="mut">started a run</span> {{ role(e.role) }} {{ outcome(e.row) }}
+    {% elif e.kind == 'transition' %}{{ pill(e['from']|status_label, e['from']|status_tone) }}<span class="arrow" aria-label="to">&rarr;</span>{{ pill(e.to|status_label, e.to|status_tone) }}
+    {% elif e.kind == 'create' %}<span class="mut">created the issue as</span> {{ pill(e.to|status_label, e.to|status_tone) }}
+    {% elif e.kind == 'comment' %}<span class="mut">commented</span>
+    {% else %}<span class="mut">{{ e.title|lower }}</span>{% endif %}
+    <span class="grow"></span>
+    <time class="faint sm nowrap" title="{{ e.date }}">{{ e.date|ago }}</time>
+  </div>
+  {% if e.kind == 'run' %}
+    <div class="tl-card"><span class="mut">{{ e.run_label }} is working on this.</span> <a href="/runs/{{ e.run }}" class="sm">View run &rarr;</a></div>
+  {% elif e.kind == 'transition' and e.reason.summary %}
+    <div class="tl-reason">{{ e.reason.summary }}
+    {% if e.reason.full %}<details class="raw" id="tl-r-{{ e.sha }}"><summary>Show full text</summary><div class="raw-body"><pre>{{ e.reason.full }}</pre></div></details>{% endif %}</div>
+  {% elif e.kind == 'comment' %}
+    <div class="tl-card">
+      <div class="tl-card-h">{{ pill(e.title, e.tone) }}</div>
+      {% if e.body.summary %}<div class="tl-sum">{{ e.body.summary }}</div>{% endif %}
+      {% if e.body.full %}<details class="raw" id="tl-c-{{ e.sha }}"><summary>Show full text</summary><div class="raw-body"><pre>{{ e.body.full }}</pre></div></details>{% endif %}
+    </div>
+  {% endif %}
+  {% if e.run and e.kind != 'run' %}<div class="tl-foot sm"><a href="/runs/{{ e.run }}" title="{{ e.run }}">{{ e.run_label }} &rarr;</a></div>{% endif %}
+</li>{% endfor %}</ol>
+{% else %}{{ empty("Nothing has happened yet.") }}{% endif %}
