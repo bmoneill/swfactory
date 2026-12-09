@@ -228,4 +228,4 @@ def test_artifacts_listed_with_unchanged_links(client):
     client.fx.db.add_artifact(rid, "notes.txt", 7, "ee")
     html = client.get(f"/runs/{rid}").text
     assert f'href="/runs/{rid}/artifacts/shot.png"' in html and f'<img src="/runs/{rid}/artifacts/shot.png"' in html
-    assert f'href="/runs/{rid}/artifacts/notes.txt"' in html and 'src="/runs/%s/artifacts/notes.txt"' % rid not in html
+    assert f'href="/runs/{rid}/artifacts/notes.txt"' in html and f'src="/runs/{rid}/artifacts/notes.txt"' not in html
