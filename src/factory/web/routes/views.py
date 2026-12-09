@@ -11,6 +11,7 @@ from ...orchestrator import artifacts as artifact_store
 from ...orchestrator.budget import LIMITS
 from ...orchestrator.merge import MergeError, merge_issue
 from ...sandbox.base import SandboxError, confine
+from .. import run_view
 from ..auth import PRE_CSRF_COOKIE, SESSION_COOKIE, check_csrf, require_user
 from ..issue_view import build_timeline, is_live, run_rows
 from ..present import run_active
@@ -308,20 +309,38 @@ async def reject_review(request: Request, target: str, iid: str, session=Depends
 
 # ---------------------------------------------------------------- runs
 @router.get("/runs", response_class=HTMLResponse)
-def runs_list(request: Request, session=Depends(require_user)):
-    fx = request.app.state.fx
-    titles = {(n, i.id): i.title for n, st in fx.stores.items() for i in st.list()}
-    return render(request, "runs.html", session, runs=fx.db.list_runs(limit=200), titles=titles)
+def runs_list(request: Request, session=Depends(require_user), role: str = "", state: str = ""):
+    return render(request, "runs.html", session, **run_view.runs_list_context(request.app.state.fx, role, state))
+
+
+@router.get("/runs/live/list", response_class=HTMLResponse)
+def runs_list_live(request: Request, session=Depends(require_user), role: str = "", state: str = ""):
+    """Live fragment for the runs list; declared before ``/runs/{run_id}``. Polling stops once nothing is running."""
+    ctx = run_view.runs_list_context(request.app.state.fx, role, state)
+    resp = render(request, "_runs_rows.html", session, **ctx)
+    if not ctx["running_count"]:
+        resp.headers["X-Live-Done"] = "1"
+    return resp
 
 
 @router.get("/runs/{run_id}", response_class=HTMLResponse)
 def run_detail(request: Request, run_id: str, session=Depends(require_user)):
-    db = request.app.state.fx.db
-    run = db.get_run(run_id)
-    if not run:
+    ctx = run_view.run_detail_context(request.app.state.fx, run_id)
+    if not ctx:
         raise HTTPException(404)
-    return render(request, "run.html", session, run=run, steps=db.steps(run_id),
-                  artifacts=[artifact_store.describe(a) for a in db.list_artifacts(run_id)])
+    return render(request, "run.html", session, **ctx)
+
+
+@router.get("/runs/{run_id}/live", response_class=HTMLResponse)
+def run_live(request: Request, run_id: str, session=Depends(require_user)):
+    """Live fragment: header, stats and the activity feed. ``X-Live-Done`` once the run has finished."""
+    ctx = run_view.run_detail_context(request.app.state.fx, run_id)
+    if not ctx:
+        raise HTTPException(404)
+    resp = render(request, "_run_live.html", session, **ctx)
+    if not ctx["rv"]["active"]:
+        resp.headers["X-Live-Done"] = "1"
+    return resp
 
 
 @router.get("/runs/{run_id}/artifacts/{path:path}")

@@ -1,11 +1,6 @@
-{% extends "base.html" %}{% block body %}
-{% macro ctx(label='context') %}<details class="ctx"><summary class="btn"><span class="show-closed">View {{ label }}</span><span class="show-open">Hide {{ label }}</span></summary>{{ caller() }}</details>{% endmacro %}
-<h1>Run {{ run.id }}</h1>
-<p class="mut">{{ run.role }} · {{ run.target }}/{{ run.issue_id }} · model {{ run.model }} · prompt {{ run.prompt_path }} v{{ run.prompt_version }} · release {{ run.release_sha }} · {{ run.tokens_in }}/{{ run.tokens_out }} tokens · ${{ '%.2f' % run.cost }}</p>
-<p>Outcome: <strong>{{ run.outcome or run.status }}</strong></p>{% if run.summary %}{% call ctx('summary') %}<pre>{{ run.summary }}</pre>{% endcall %}{% endif %}
-{% if artifacts %}<div class="card"><strong>Artifacts</strong><ul>{% for a in artifacts %}<li><a href="/runs/{{ run.id }}/artifacts/{{ a.path }}">{{ a.path }}</a> <span class="mut">{{ a.size }} bytes</span></li>{% endfor %}</ul></div>{% endif %}
-{% for s in steps %}<div class="card"><span class="mut">#{{ s.idx }} {{ s.kind }}</span>
-{% if s.kind == 'tool' %}<br><strong>{{ s.payload.name }}</strong> {% call ctx() %}<code>{{ s.payload.arguments | tojson }}</code><pre>{{ s.payload.output }}</pre>{% endcall %}
-{% elif s.kind in ('assistant','message') %}{% call ctx() %}{% for b in s.payload.content %}{% if b.type == 'TextBlock' %}<pre>{{ b.text }}</pre>{% endif %}{% endfor %}{% endcall %}
-{% elif s.kind == 'system' %}<br><strong>{{ s.payload.prompt }}</strong> {% call ctx() %}<pre>{{ s.payload.text }}</pre>{% endcall %}
-{% else %}{% call ctx() %}<pre>{{ s.payload | tojson(indent=1) }}</pre>{% endcall %}{% endif %}</div>{% endfor %}{% endblock %}
+{% extends "base.html" %}
+{% block title %}{{ rv.role|role_label }} run · Software Factory{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/runs.css">{% endblock %}
+{% block body %}
+<div id="run-live"{% if rv.active %} data-live-src="/runs/{{ rv.id }}/live" data-live-every="3000"{% endif %}>{% include "_run_live.html" %}</div>
+{% endblock %}
