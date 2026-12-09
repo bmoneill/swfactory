@@ -6,6 +6,10 @@
 {% if hits %}<div class="flash warn"><strong>Protected paths changed</strong> — these are part of the factory's trusted kernel; review with extra care:<ul>{% for h in hits %}<li><code>{{ h }}</code></li>{% endfor %}</ul></div>{% endif %}
 {% for c in reviews %}<div class="card"><strong>Advisory agent review</strong> <span class="mut">(does not decide)</span><pre>{{ c.body }}</pre></div>{% endfor %}
 {% for c in plans %}<div class="card"><strong>Agent's plan</strong><pre>{{ c.body }}</pre></div>{% endfor %}
+{% if artifacts %}<h2>Artifacts <span class="mut">from run {{ artifact_run }}, the commit under review</span></h2>
+<div class="card">{% for a in artifacts if a.image %}<a href="/runs/{{ artifact_run }}/artifacts/{{ a.path }}"><img src="/runs/{{ artifact_run }}/artifacts/{{ a.path }}" alt="{{ a.path }}" title="{{ a.path }}" style="max-width:320px;max-height:240px;margin:4px;border:1px solid #888"></a>{% endfor %}
+<ul>{% for a in artifacts %}<li><a href="/runs/{{ artifact_run }}/artifacts/{{ a.path }}">{{ a.path }}</a> <span class="mut">{{ '%.1f' % (a.size / 1024) }} KB · sha256 <code>{{ a.sha256[:12] }}</code></span></li>{% endfor %}</ul>
+<p class="mut">Files come from the sandbox and are untrusted: builds download rather than open. Run them on a machine you trust.</p></div>{% endif %}
 <h2>Test output</h2><pre>{{ test_output or 'no test output recorded' }}</pre>
 <h2>Diff ({{ files|length }} files)</h2>
 <pre class="diff">{% for l in diff.splitlines() %}<span class="{{ 'add' if l.startswith('+') and not l.startswith('+++') else 'del' if l.startswith('-') and not l.startswith('---') else 'hunk' if l.startswith('@@') else '' }}">{{ l }}</span>

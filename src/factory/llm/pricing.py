@@ -64,6 +64,33 @@ def priced(u: Usage, price: Price) -> Usage:
                  u.estimated)
 
 
+IMAGE_TOKENS = 2000   # upper bound for one image (providers bill roughly width x height / 750, capped near 1600)
+
+
+def estimate_body_tokens(body) -> int:
+    """`estimate_prompt_tokens` for a request body that may carry base64 images. Image data is billed by
+    dimensions, not by the length of its encoding, so each image counts as IMAGE_TOKENS instead of as text."""
+    n = [0]
+
+    def strip(o):
+        if isinstance(o, dict):
+            src = o.get("source")
+            if o.get("type") == "image" and isinstance(src, dict) and src.get("type") == "base64":
+                n[0] += 1
+                return {"type": "image"}
+            url = o.get("image_url")
+            if isinstance(url, dict) and str(url.get("url", "")).startswith("data:"):
+                n[0] += 1
+                return {"type": "image_url"}
+            return {k: strip(v) for k, v in o.items()}
+        if isinstance(o, list):
+            return [strip(v) for v in o]
+        return o
+
+    import json
+    return estimate_prompt_tokens(json.dumps(strip(body))) + n[0] * IMAGE_TOKENS
+
+
 def estimate_prompt_tokens(body_json: str) -> int:
     """Upper-ish bound on prompt tokens from the serialized request (about 3 characters per token;
     real tokenizers average closer to 4 on prose and code, so this errs high)."""

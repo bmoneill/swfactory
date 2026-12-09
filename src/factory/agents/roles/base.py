@@ -36,7 +36,7 @@ def execute_role(fx, *, role: str, target: str, issue_id: str | None, root: Path
     record("context", context.report)
     record("system", {"prompt": prompt.path, "version": prompt.version, "text": prompt.system})
     ctx = ToolContext(fx=fx, target=target, role=role, run_id=run_id, actor=agent(role, run_id),
-                      issue_id=issue_id, sandbox=fx.sandbox(root) if root else None, test_cmd=t.test_cmd,
+                      issue_id=issue_id, sandbox=fx.sandbox(root, target) if root else None, test_cmd=t.test_cmd,
                       allowed_targets=allowed_targets or (target,))
     result = run_agent(llm=fx.llm(role, target, run_id), system=prompt.system, user_message=context.user_message,
                        allowed=prompt.tools, ctx=ctx, max_steps=o.max_steps, record=record)

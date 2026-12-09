@@ -50,12 +50,12 @@ This guide takes a fresh clone to a running factory with one target project.
 
 ### 1. Prerequisites
 
-| Requirement | Why |
-|---|---|
-| Python 3.11 or newer | `requires-python` in `pyproject.toml`; CI tests 3.11–3.13 |
-| `git` | every repo operation is a subprocess `git` call |
-| Docker | runs agent tool commands in the sandbox (`[sandbox] kind = "docker"`). Not needed for tests or the smoke test |
-| An Anthropic and/or OpenAI API key | only for the providers your `[models]` section uses. Not needed for offline runs |
+| Requirement                        | Why                                                                                                           |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Python 3.11 or newer               | `requires-python` in `pyproject.toml`; CI tests 3.11–3.13                                                     |
+| `git`                              | every repo operation is a subprocess `git` call                                                               |
+| Docker                             | runs agent tool commands in the sandbox (`[sandbox] kind = "docker"`). Not needed for tests or the smoke test |
+| An Anthropic and/or OpenAI API key | only for the providers your `[models]` section uses. Not needed for offline runs                              |
 
 ### 2. Install
 
@@ -172,13 +172,21 @@ the supervisor.
 
 ### Troubleshooting
 
-| Symptom | Likely cause |
-|---|---|
+| Symptom                                                   | Likely cause                                                                                                |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | `LocalSandbox is unsandboxed; set FACTORY_ALLOW_UNSAFE=1` | `[sandbox] kind = "local"` without the opt-in variable. Use Docker, or set the variable for a trusted trial |
-| Nobody can log in | `FACTORY_ADMIN_PASSWORD_HASH` is unset or was generated in a different shell |
-| Runs fail with a provider error | the API key for that role's provider is missing from the environment of the `factory serve` process |
-| Runs stop on a budget limit | a `[budget]` cap was reached. Raise it in `factory.toml` |
-| `pytest` or smoke fails after a fresh clone | check the Python version (3.11+) and that you ran `pip install -e ".[dev]"` inside the venv |
+| Nobody can log in                                         | `FACTORY_ADMIN_PASSWORD_HASH` is unset or was generated in a different shell                                |
+| Runs fail with a provider error                           | the API key for that role's provider is missing from the environment of the `factory serve` process         |
+| Runs stop on a budget limit                               | a `[budget]` cap was reached. Raise it in `factory.toml`                                                    |
+| `pytest` or smoke fails after a fresh clone               | check the Python version (3.11+) and that you ran `pip install -e ".[dev]"` inside the venv                 |
+
+## Contributing
+
+This is meant to be a template repository, so any enhancements specific to your
+project (or a type of project) should not be committed here.
+
+General improvements to the factory itself are welcome. Please open an issue
+for any bug or feature request, and submit a pull request for any code change.
 
 ### Next steps
 

@@ -3,12 +3,14 @@ from __future__ import annotations
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 
 from ...core.models import Status, human
 from ...core.statemachine import TransitionError
+from ...orchestrator import artifacts as artifact_store
 from ...orchestrator.budget import LIMITS
 from ...orchestrator.merge import MergeError, merge_issue
+from ...sandbox.base import SandboxError, confine
 from ..auth import PRE_CSRF_COOKIE, SESSION_COOKIE, check_csrf, require_user
 
 router = APIRouter()
@@ -215,7 +217,9 @@ def review_page(request: Request, target: str, iid: str, session=Depends(require
     files = repo.changed_files(issue.branch) if head else []
     diff = repo.diff(issue.branch) if head else ""
     impl_runs = [r for r in fx.db.list_runs(target=target, issue_id=iid, role="implement") if r["head_sha"] == issue.head_sha]
+    arts = [artifact_store.describe(a) for a in fx.db.list_artifacts(impl_runs[0]["id"])] if impl_runs else []
     return render(request, "review.html", session, issue=issue, diff=diff, files=files, head=head,
+                  artifacts=arts, artifact_run=impl_runs[0]["id"] if impl_runs else "",
                   stale=head != issue.head_sha,
                   hits=protected_hits(files, fx.cfg.targets[target].protected_paths),
                   test_output=(impl_runs[0]["test_output"] if impl_runs else ""),
@@ -268,7 +272,30 @@ def run_detail(request: Request, run_id: str, session=Depends(require_user)):
     run = db.get_run(run_id)
     if not run:
         raise HTTPException(404)
-    return render(request, "run.html", session, run=run, steps=db.steps(run_id))
+    return render(request, "run.html", session, run=run, steps=db.steps(run_id),
+                  artifacts=[artifact_store.describe(a) for a in db.list_artifacts(run_id)])
+
+
+@router.get("/runs/{run_id}/artifacts/{path:path}")
+def artifact(request: Request, run_id: str, path: str, session=Depends(require_user)):
+    """Serve a file an agent's run produced. The file is untrusted (it came out of the sandbox), and this is the
+    admin origin: only raster images are shown inline; everything else is an opaque download, and a CSP
+    sandbox plus nosniff stop the browser from ever treating it as a page."""
+    fx = request.app.state.fx
+    if not fx.db.get_artifact(run_id, path):
+        raise HTTPException(404)
+    root = artifact_store.artifact_dir(fx.cfg.data_dir, run_id)
+    try:
+        f = confine(root, path)
+    except SandboxError:
+        raise HTTPException(404)
+    if not f.is_file():
+        raise HTTPException(404)
+    image = artifact_store.IMAGE_TYPES.get(f.suffix.lower())
+    return FileResponse(f, media_type=image or "application/octet-stream", filename=f.name,
+                        content_disposition_type="inline" if image else "attachment",
+                        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=3600",
+                                 "Content-Security-Policy": "default-src 'none'; sandbox"})
 
 
 # ---------------------------------------------------------------- feedback

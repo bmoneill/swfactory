@@ -6,7 +6,7 @@ import os
 
 import httpx
 
-from ..pricing import Price, estimate_prompt_tokens, priced, unpriced
+from ..pricing import Price, estimate_body_tokens, priced, unpriced
 from ..registry import register
 from ..types import LLMResponse, Message, TextBlock, ToolCall, ToolResult, Usage
 from ._http import malformed, post_json
@@ -44,8 +44,14 @@ class OpenAIClient:
         out = [{"role": "system", "content": system}]
         for m in messages:
             if m.role == "tool":
-                out += [{"role": "tool", "tool_call_id": b.tool_call_id, "content": b.content}
-                        for b in m.content if isinstance(b, ToolResult)]
+                results = [b for b in m.content if isinstance(b, ToolResult)]
+                out += [{"role": "tool", "tool_call_id": b.tool_call_id, "content": b.content} for b in results]
+                # tool messages are text-only here: images go in a user message right after the tool results
+                parts = [p for b in results for i in b.images for p in (
+                    {"type": "text", "text": f"Image returned by tool call {b.tool_call_id}:"},
+                    {"type": "image_url", "image_url": {"url": f"data:{i.media_type};base64,{i.data}"}})]
+                if parts:
+                    out.append({"role": "user", "content": parts})
             elif m.role == "assistant":
                 msg: dict = {"role": "assistant", "content": m.text or None}
                 if m.tool_calls:
@@ -67,7 +73,7 @@ class OpenAIClient:
         return body
 
     def _estimate_body(self, body: dict) -> Usage:
-        return priced(Usage(estimate_prompt_tokens(json.dumps(body)), body["max_tokens"], estimated=True), self.price)
+        return priced(Usage(estimate_body_tokens(body), body["max_tokens"], estimated=True), self.price)
 
     def estimate(self, **kw) -> Usage:
         """Upper-bound usage of one call, used to reserve budget before sending it."""

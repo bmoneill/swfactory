@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -30,6 +31,11 @@ class TargetConfig:
     concurrency: int = 2
     is_factory: bool = False
     context: ContextConfig = field(default_factory=ContextConfig)
+    # globs (relative to the worktree) of files to keep from a run: screenshots, builds. See orchestrator/artifacts.py
+    artifacts: list[str] = field(default_factory=list)
+    artifact_max_mb: int = 200
+    # this target's sandbox: the global [sandbox] section with this target's overrides applied (set by from_dict)
+    sandbox: SandboxConfig | None = None
 
 
 @dataclass
@@ -98,6 +104,29 @@ class SandboxConfig:
     cpus: str = "2"
     timeout: int = 600
     network: str = "none"
+    # extra environment for sandboxed commands (e.g. SDL_VIDEODRIVER). Not for secrets: the sandbox has none.
+    env: dict[str, str] = field(default_factory=dict)
+
+
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+_SECRET_WORDS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL")
+
+
+def sandbox_env(env: dict) -> dict[str, str]:
+    """Validate `[sandbox] env`. Sandboxed code must never see credentials, so names that look like secrets
+    are refused outright rather than trusted to be harmless."""
+    if not isinstance(env, dict):
+        raise ValueError("sandbox.env must be a table of NAME = \"value\"")
+    out = {}
+    for k, v in env.items():
+        if not _ENV_NAME.match(str(k)):
+            raise ValueError(f"sandbox.env: invalid variable name {k!r}")
+        if any(w in k.upper() for w in _SECRET_WORDS):
+            raise ValueError(f"sandbox.env: {k} looks like a credential; the sandbox must not receive secrets")
+        if not isinstance(v, str) or "\0" in v:
+            raise ValueError(f"sandbox.env.{k}: value must be a string")
+        out[str(k)] = v
+    return out
 
 
 @dataclass
@@ -135,6 +164,10 @@ class Config:
                 return t.name
         return next(iter(self.targets))
 
+    def sandbox_for(self, target: str | None) -> SandboxConfig:
+        t = self.targets.get(target) if target else None
+        return (t.sandbox if t and t.sandbox else None) or self.sandbox
+
     def model_for(self, role: str) -> str:
         return self.models.get(role) or "anthropic:claude-sonnet-5-5"
 
@@ -158,14 +191,24 @@ def from_dict(raw: dict, base_dir: Path | None = None) -> Config:
     cfg.prices = {spec: price_value(spec, v) for spec, v in raw.get("prices", {}).items()}
     cfg.orchestrator = _build(OrchestratorConfig, raw.get("orchestrator", {}))
     cfg.sandbox = _build(SandboxConfig, raw.get("sandbox", {}))
+    cfg.sandbox.env = sandbox_env(cfg.sandbox.env)
     cfg.deploy = _build(DeployConfig, raw.get("deploy", {}))
     for name, t in raw.get("targets", {}).items():
         t = dict(t)
         ctx = _build(ContextConfig, t.pop("context", {}))
+        overrides = dict(t.pop("sandbox", {}))
+        if "env" in overrides:  # a target's env is added to the global one, not a replacement for it
+            overrides["env"] = {**cfg.sandbox.env, **sandbox_env(overrides["env"])}
+        sandbox = _build(SandboxConfig, {**vars(cfg.sandbox), **overrides})
         t.setdefault("is_factory", name == "factory")
         t.setdefault("concurrency", 1 if t["is_factory"] else 2)
         tc = _build(TargetConfig, {**t, "name": name})
         tc.context = ctx
+        tc.sandbox = sandbox
+        for g in tc.artifacts:  # patterns are matched inside the worktree: no escaping it
+            if g.startswith("/") or ".." in Path(g).parts:
+                raise ValueError(f"targets.{name}.artifacts: pattern must be relative and stay inside the "
+                                 f"workspace: {g!r}")
         cfg.targets[name] = tc
     if not cfg.targets:
         raise ValueError("config defines no targets")

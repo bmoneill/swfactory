@@ -57,5 +57,6 @@ class Factory:
         return MeteredClient(get_client(spec), self.budget, target=target, run_id=run_id,
                              price=Price.from_list(override) if override else None)
 
-    def sandbox(self, root: Path):
-        return make_sandbox(self.cfg.sandbox, root)
+    def sandbox(self, root: Path, target: str | None = None):
+        """A sandbox for `root`, configured for `target` (its image, limits and env) when one is named."""
+        return make_sandbox(self.cfg.sandbox_for(target), root)

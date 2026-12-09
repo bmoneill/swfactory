@@ -2,6 +2,7 @@
 <h1>Run {{ run.id }}</h1>
 <p class="mut">{{ run.role }} · {{ run.target }}/{{ run.issue_id }} · model {{ run.model }} · prompt {{ run.prompt_path }} v{{ run.prompt_version }} · release {{ run.release_sha }} · {{ run.tokens_in }}/{{ run.tokens_out }} tokens · ${{ '%.2f' % run.cost }}</p>
 <p>Outcome: <strong>{{ run.outcome or run.status }}</strong></p>{% if run.summary %}<pre>{{ run.summary }}</pre>{% endif %}
+{% if artifacts %}<div class="card"><strong>Artifacts</strong><ul>{% for a in artifacts %}<li><a href="/runs/{{ run.id }}/artifacts/{{ a.path }}">{{ a.path }}</a> <span class="mut">{{ a.size }} bytes</span></li>{% endfor %}</ul></div>{% endif %}
 {% for s in steps %}<div class="card"><span class="mut">#{{ s.idx }} {{ s.kind }}</span>
 {% if s.kind == 'tool' %}<br><strong>{{ s.payload.name }}</strong> <code>{{ s.payload.arguments | tojson }}</code><pre>{{ s.payload.output }}</pre>
 {% elif s.kind in ('assistant','message') %}{% for b in s.payload.content %}{% if b.type == 'TextBlock' %}<pre>{{ b.text }}</pre>{% endif %}{% endfor %}

@@ -1,4 +1,5 @@
-"""Docker sandbox: worktree mounted at /work, no network, resource limits, no credentials, no env passthrough."""
+"""Docker sandbox: worktree mounted at /work, no network, resource limits, no credentials, and no environment
+except the non-secret variables listed in the sandbox config."""
 from __future__ import annotations
 
 import os
@@ -21,7 +22,10 @@ class DockerSandbox(Sandbox):
                "--cpus", c.cpus, "--pids-limit", "512", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                # run as the host user: files written to the worktree stay owned by (and removable by) the factory
                "--user", f"{os.getuid()}:{os.getgid()}",
-               "-v", f"{self.root.resolve()}:/work", "-w", "/work", "-e", "HOME=/tmp", c.image, "sh", "-c", command]
+               "-v", f"{self.root.resolve()}:/work", "-w", "/work", "-e", "HOME=/tmp",
+               # only the configured, non-secret variables: nothing is inherited from the factory's environment
+               *[a for k, v in c.env.items() for a in ("-e", f"{k}={v}")],
+               c.image, "sh", "-c", command]
         limit = timeout or c.timeout
         try:
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=limit)
@@ -34,5 +38,5 @@ class DockerSandbox(Sandbox):
 def make_sandbox(cfg: SandboxConfig, root: Path) -> Sandbox:
     if cfg.kind == "local":
         from .local import LocalSandbox
-        return LocalSandbox(root, cfg.timeout)
+        return LocalSandbox(root, cfg.timeout, cfg.env)
     return DockerSandbox(root, cfg)

@@ -18,10 +18,18 @@ class ToolCall:
 
 
 @dataclass
+class ImageBlock:
+    """An image the model should look at. `data` is base64; it is never written to run records (see to_dict)."""
+    media_type: str   # image/png | image/jpeg | image/gif | image/webp
+    data: str
+
+
+@dataclass
 class ToolResult:
     tool_call_id: str
     content: str
     is_error: bool = False
+    images: list[ImageBlock] = field(default_factory=list)
 
 
 Block = Union[TextBlock, ToolCall, ToolResult]
@@ -45,10 +53,13 @@ class Message:
         return [b for b in self.content if isinstance(b, ToolCall)]
 
     def to_dict(self) -> dict:
+        """JSON-safe form for run records. Image bytes are replaced by their size: a transcript is for reading."""
         blocks = []
         for b in self.content:
             d = dict(vars(b))
             d["type"] = type(b).__name__
+            if isinstance(b, ToolResult):
+                d["images"] = [{"media_type": i.media_type, "bytes": len(i.data) * 3 // 4} for i in b.images]
             blocks.append(d)
         return {"role": self.role, "content": blocks}
 

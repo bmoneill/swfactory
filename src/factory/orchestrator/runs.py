@@ -6,6 +6,7 @@ import logging
 from ..agents.roles import implement
 from ..core.models import ORCHESTRATOR, Status
 from ..issues.store import slugify
+from . import artifacts
 
 log = logging.getLogger("factory.runs")
 
@@ -49,7 +50,7 @@ def _run(fx, target: str, issue_id: str, branch: str) -> str:
     prior = ""
     last_run, last_summary = "", ""
     with repo.worktree(branch, start) as wt:
-        sandbox = fx.sandbox(wt)
+        sandbox = fx.sandbox(wt, target)
         if existing:
             prior = ("This issue already has a branch from an earlier attempt; your workspace starts from it. "
                      "Diff of the branch against main:\n" + repo.diff(branch)[:20000])
@@ -69,11 +70,24 @@ def _run(fx, target: str, issue_id: str, branch: str) -> str:
                               "Raise the limit on the Controls page and re-queue, or reject the issue.", out.run_id)
             repo.commit_all(wt, f"issue({issue_id}): {store.get(issue_id).title}\n\nIssue: {issue_id}\nRun: {out.run_id}")
             tests = sandbox.run(t.test_cmd)
+            report = f"$ {t.test_cmd}\nexit {tests.exit_code}\n{tests.output}"
+            build = None
+            if tests.exit_code == 0 and t.build_cmd:  # only build what passes its tests
+                build = sandbox.run(t.build_cmd)
+                report += f"\n\n$ {t.build_cmd}\nexit {build.exit_code}\n{build.output}"
             head = repo.head(wt)
             last_summary = r.summary or r.error or r.stop_reason
-            ok = tests.exit_code == 0 and repo.ahead_count(wt) > 0
+            ok = tests.exit_code == 0 and (build is None or build.exit_code == 0) and repo.ahead_count(wt) > 0
+            if ok and t.artifacts:  # screenshots and builds for the human reviewer; never fatal
+                try:
+                    _, skipped = artifacts.collect(fx, target, out.run_id, wt)
+                    report += "".join(f"\n[artifacts] {n}" for n in skipped)
+                except Exception as e:
+                    log.exception("artifact collection failed")
+                    report += f"\n[artifacts] collection failed: {type(e).__name__}: {e}"
+            repo.clean_untracked(wt)  # build/test output must not be committed by the next attempt
             fx.db.finish_run(out.run_id, outcome="tests_passed" if ok else "tests_failed", summary=last_summary,
-                             head_sha=head, test_output=_tail(f"$ {t.test_cmd}\nexit {tests.exit_code}\n{tests.output}"))
+                             head_sha=head, test_output=_tail(report))
             if ok:
                 repo.push(wt, branch)
                 store.comment(issue_id, author=ORCHESTRATOR, kind="summary", run=out.run_id,
@@ -81,7 +95,12 @@ def _run(fx, target: str, issue_id: str, branch: str) -> str:
                 store.transition(issue_id, Status.IN_REVIEW, actor=ORCHESTRATOR, run=out.run_id,
                                  branch=branch, head_sha=head)
                 return Status.IN_REVIEW.value
-            why = "no changes were produced" if tests.exit_code == 0 else f"tests failed (exit {tests.exit_code}):\n{_tail(tests.output, 4000)}"
+            if tests.exit_code != 0:
+                why = f"tests failed (exit {tests.exit_code}):\n{_tail(tests.output, 4000)}"
+            elif build is not None and build.exit_code != 0:
+                why = f"the build failed (exit {build.exit_code}):\n{_tail(build.output, 4000)}"
+            else:
+                why = "no changes were produced"
             prior = (f"Attempt {attempt} failed: {why}\n\nSummary of that attempt: {last_summary}\n"
                      "Your workspace still contains that attempt's changes. Fix the problem.")
     return _block(fx, target, issue_id,

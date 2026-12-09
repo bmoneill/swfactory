@@ -49,7 +49,7 @@ def _merge(fx, target: str, issue_id: str, reviewed_sha: str, actor: str) -> str
         except GitError as e:
             repo.git_in(wt, "merge", "--abort", check=False)
             raise MergeError(f"cannot merge cleanly onto {repo.main}: {e.out.strip()[:300]}")
-        r = fx.sandbox(wt).run(t.test_cmd)              # (3) re-run tests on the merged result
+        r = fx.sandbox(wt, target).run(t.test_cmd)              # (3) re-run tests on the merged result
         if r.exit_code != 0:
             raise MergeError(f"tests fail after merging onto {repo.main} (exit {r.exit_code}):\n{r.output[-3000:]}")
         new = repo.head(wt)                              # read via the recorded git dir, not the worktree's .git

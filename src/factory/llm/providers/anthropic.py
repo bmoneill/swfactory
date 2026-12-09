@@ -1,12 +1,11 @@
 """Anthropic Messages API adapter (plain HTTP; no SDK)."""
 from __future__ import annotations
 
-import json
 import os
 
 import httpx
 
-from ..pricing import Price, estimate_prompt_tokens, lookup, priced
+from ..pricing import Price, estimate_body_tokens, lookup, priced
 from ..registry import register
 from ..types import LLMResponse, Message, TextBlock, ToolCall, ToolResult, Usage
 from ._http import malformed, post_json
@@ -46,6 +45,15 @@ FALLBACK = Price(10.0, 50.0)
 CACHE = {"type": "ephemeral"}
 
 
+def _result_content(r: ToolResult):
+    """Tool results are plain strings, or a list of text + image blocks when the tool returned images."""
+    if not r.images:
+        return r.content
+    return [{"type": "text", "text": r.content or "(image)"},
+            *({"type": "image", "source": {"type": "base64", "media_type": i.media_type, "data": i.data}}
+              for i in r.images)]
+
+
 def price_for(model: str) -> Price:
     return lookup(PRICES, model, FALLBACK, "anthropic")
 
@@ -69,7 +77,7 @@ class AnthropicClient:
         out = []
         for m in messages:
             if m.role == "tool":
-                blocks = [{"type": "tool_result", "tool_use_id": b.tool_call_id, "content": b.content,
+                blocks = [{"type": "tool_result", "tool_use_id": b.tool_call_id, "content": _result_content(b),
                            "is_error": b.is_error} for b in m.content if isinstance(b, ToolResult)]
                 out.append({"role": "user", "content": blocks})
                 continue
@@ -97,7 +105,7 @@ class AnthropicClient:
         return body
 
     def _estimate_body(self, body: dict) -> Usage:
-        prompt = estimate_prompt_tokens(json.dumps(body))
+        prompt = estimate_body_tokens(body)
         # worst case with caching on: the whole prompt is a cache write (1.25 x the input rate)
         u = (Usage(0, body["max_tokens"], cache_write_tokens=prompt, estimated=True) if self.cache
              else Usage(prompt, body["max_tokens"], estimated=True))

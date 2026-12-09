@@ -26,6 +26,9 @@ CREATE TABLE IF NOT EXISTS feedback(
   issue_id TEXT, category TEXT, severity TEXT, text TEXT, step_ref INTEGER,
   status TEXT DEFAULT 'new', retro_run_id TEXT, reason TEXT, issue_ref TEXT,
   created TEXT, day TEXT);
+CREATE TABLE IF NOT EXISTS artifacts(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, path TEXT, size INTEGER, sha256 TEXT, created TEXT);
+CREATE INDEX IF NOT EXISTS artifacts_run ON artifacts(run_id);
 CREATE TABLE IF NOT EXISTS counters(day TEXT, name TEXT, n INTEGER, PRIMARY KEY(day, name));
 CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT);
 """
@@ -166,6 +169,21 @@ class Db:
             args.append(outcome)
         with self._c() as c:
             return [dict(r) for r in c.execute(q + " ORDER BY started", args).fetchall()]
+
+    def add_artifact(self, run_id: str, path: str, size: int, sha256: str) -> None:
+        with self._c() as c:
+            c.execute("INSERT INTO artifacts(run_id,path,size,sha256,created) VALUES(?,?,?,?,?)",
+                      (run_id, path, size, sha256, now()))
+
+    def list_artifacts(self, run_id: str) -> list[dict]:
+        with self._c() as c:
+            return [dict(r) for r in c.execute(
+                "SELECT path,size,sha256 FROM artifacts WHERE run_id=? ORDER BY path", (run_id,)).fetchall()]
+
+    def get_artifact(self, run_id: str, path: str) -> dict | None:
+        with self._c() as c:
+            r = c.execute("SELECT path,size,sha256 FROM artifacts WHERE run_id=? AND path=?", (run_id, path)).fetchone()
+        return dict(r) if r else None
 
     def add_step(self, run_id: str, idx: int, kind: str, payload) -> int:
         with self._c() as c:

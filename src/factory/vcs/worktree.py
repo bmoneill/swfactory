@@ -116,6 +116,11 @@ class CodeRepo:
         self.git_in(wt, "commit", "-q", "-m", message)
         return True
 
+    def clean_untracked(self, wt: Path) -> None:
+        """Remove files that are neither committed nor ignored: build and test output, after a verification run
+        (everything the agent wrote was committed first). Keeps them from being swept into the next commit."""
+        self.git_in(wt, "clean", "-fdq")
+
     def head(self, wt: Path) -> str:
         return self.git_in(wt, "rev-parse", "HEAD").strip()
 

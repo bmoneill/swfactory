@@ -1,15 +1,17 @@
 """Agent tools. No tool here can reach `accepted` or `merged`; create_issue only makes `proposed` issues."""
 from __future__ import annotations
 
+import base64
 import os
 import re
+import struct
 from dataclasses import dataclass, field
 from pathlib import Path
 from collections.abc import Callable
 
 from ..core.db import FEEDBACK_CATEGORIES
 from ..core.models import Status
-from ..llm.types import ToolSpec
+from ..llm.types import ImageBlock, ToolSpec
 from ..orchestrator.budget import BudgetExceeded
 from ..sandbox.base import SandboxError
 
@@ -32,6 +34,11 @@ class ToolContext:
     question: str = ""
     allowed_targets: tuple[str, ...] = ()
     notes: dict = field(default_factory=dict)
+    images: list[ImageBlock] = field(default_factory=list)   # attached to the next tool result by the loop
+
+    def take_images(self) -> list[ImageBlock]:
+        out, self.images = self.images, []
+        return out
 
 
 @dataclass
@@ -76,6 +83,47 @@ def read_file(ctx, a):
     lines = p.read_text(errors="replace").splitlines()
     s, e = int(a.get("start") or 1), int(a.get("end") or len(lines))
     return _trim("\n".join(f"{i}\t{l}" for i, l in enumerate(lines[s - 1:e], s)))
+
+
+MAX_IMAGE_BYTES = 3_000_000
+MAX_IMAGES_PER_RUN = 40   # screenshots cost tokens on every later step of the run
+
+
+def sniff_image(head: bytes) -> str | None:
+    """Media type from the file's own bytes: the extension is chosen by whoever wrote the file."""
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+@tool("view_image", "Look at an image file in the workspace (png, jpeg, gif or webp; max 3 MB), e.g. a "
+      "screenshot your tests or the game wrote. Keep screenshots modest in size (about 1280x720 or less).",
+      {"path": S}, ["path"])
+def view_image(ctx, a):
+    p = _sb(ctx).resolve(a["path"])
+    if not p.is_file():
+        return f"error: {a['path']} is not a file"
+    if p.stat().st_size > MAX_IMAGE_BYTES:
+        return f"error: {a['path']} is {p.stat().st_size} bytes; the limit is {MAX_IMAGE_BYTES}. Render a smaller image."
+    if ctx.notes.get("images", 0) >= MAX_IMAGES_PER_RUN:
+        return f"error: image limit reached ({MAX_IMAGES_PER_RUN} per run); describe what you need from the next one"
+    data = p.read_bytes()
+    media = sniff_image(data[:16])
+    if not media:
+        return f"error: {a['path']} is not a png, jpeg, gif or webp image"
+    ctx.notes["images"] = ctx.notes.get("images", 0) + 1
+    ctx.images.append(ImageBlock(media, base64.b64encode(data).decode()))
+    size = ""
+    if media == "image/png" and len(data) >= 24:
+        w, h = struct.unpack(">II", data[16:24])
+        size = f", {w}x{h}"
+    return f"showing {a['path']} ({media}{size}, {len(data)} bytes)"
 
 
 @tool("list_dir", "List a directory in the workspace.", {"path": S})

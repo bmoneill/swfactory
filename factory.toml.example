@@ -32,12 +32,16 @@ retro_interval_hours = 24
 [sandbox]
 kind = "docker"             # "local" is unsandboxed and refuses to run without FACTORY_ALLOW_UNSAFE=1
 image = "python:3.12-slim"
-network = "none"
+network = "none"            # agents install dependencies into a workspace venv (see implement.md): that needs
+                            # network access, e.g. "bridge" (or a network that only reaches a package mirror)
 
 [deploy]
 enabled = true
 releases_dir = "releases"
 health_url = "http://127.0.0.1:8000/healthz"
+
+# Per-target [targets.X.sandbox] overrides any key of [sandbox] for that target; `env` is added to the global one.
+# Variables are visible to sandboxed code, so no secrets (names like *_KEY / *_TOKEN / *_PASSWORD are refused).
 
 [targets.project]
 code_repo   = "/srv/repos/project.git"
@@ -52,3 +56,23 @@ test_cmd    = "pytest -q && python -m factory.smoke"
 protected_paths = ["src/factory/core/statemachine.py", "src/factory/web/auth.py",
                    "src/factory/sandbox/", "src/factory/orchestrator/budget.py",
                    "src/factory/agents/prompts/common.md", "src/factory/deploy/"]
+
+# Example: a desktop game, tested headlessly. The image must contain the toolchain, xvfb and software GL.
+# `build_cmd` runs in the sandbox after the tests pass; files matching `artifacts` (screenshots, builds) are kept
+# per run and shown on the review page. Add the output directories to the game repo's .gitignore.
+# [targets.game]
+# code_repo   = "/srv/repos/game.git"
+# issues_repo = "/srv/repos/game-issues.git"
+# test_cmd    = "xvfb-run -a pytest -q"
+# build_cmd   = "python tools/build.py --out dist"
+# artifacts   = ["screenshots/*.png", "dist/*"]
+# artifact_max_mb = 200
+# protected_paths = []
+# [targets.game.sandbox]
+# image   = "my-game-ci:latest"
+# timeout = 1800
+# memory  = "4g"
+# [targets.game.sandbox.env]
+# SDL_VIDEODRIVER = "dummy"
+# SDL_AUDIODRIVER = "dummy"
+# LIBGL_ALWAYS_SOFTWARE = "1"

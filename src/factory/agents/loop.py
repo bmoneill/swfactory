@@ -56,7 +56,7 @@ def run_agent(*, llm, system: str, user_message: str, allowed: list[str], ctx: T
             for c in calls:
                 out, is_err = execute(c.name, c.arguments, ctx, allowed)
                 record("tool", {"name": c.name, "arguments": c.arguments, "output": out, "is_error": is_err})
-                results.append(ToolResult(c.id, out, is_err))
+                results.append(ToolResult(c.id, out, is_err, ctx.take_images()))
                 if ctx.done:
                     break
         except BudgetExceeded as e:
