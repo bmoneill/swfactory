@@ -1,0 +1,17 @@
+{% from "_ui.html" import role, outcome, empty %}
+{% if rows %}<ul class="list runs">
+{% for r in rows %}<li data-role="{{ r.role }}" data-outcome="{{ r.outcome }}">
+  <div class="r-pills">{{ role(r.role) }}{{ outcome(r.outcome) }}</div>
+  <div class="r-main">
+    <a class="r-head" href="/runs/{{ r.id }}">{{ r.headline }}</a>
+    <div class="r-meta">
+      {% if r.issue_id %}<a class="issue" href="/issues/{{ r.target }}/{{ r.issue_id }}">{{ target_label(r.target) }} #{{ r.issue_id }}{% if r.issue_title %} · {{ r.issue_title|truncate(60) }}{% endif %}</a>{% endif %}
+      <span title="{{ r.started }}">{{ r.started|ago }}</span>
+      <span class="num">{{ r.duration }}</span>
+      <span class="num">{{ r.tokens_total }} tokens</span>
+      <span class="num">{{ r.cost|money }}</span>
+    </div>
+  </div>
+  <a class="chip mono r-id" href="/runs/{{ r.id }}">{{ r.id }}</a>
+</li>{% endfor %}
+</ul>{% else %}{{ empty("No runs match.") if filtered else empty("No runs yet. Agents start runs once an issue is accepted.") }}{% endif %}

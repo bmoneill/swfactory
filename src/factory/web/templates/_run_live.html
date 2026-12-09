@@ -1,0 +1,55 @@
+{% from "_ui.html" import pill, role, outcome, empty, running %}
+<div class="page-head"><div>
+  <div class="crumbs"><a href="/runs">Runs</a>{% if rv.issue_id %} › <a href="/issues/{{ rv.target }}/{{ rv.issue_id }}">{{ target_label(rv.target) }} #{{ rv.issue_id }}{% if rv.issue_title %} · {{ rv.issue_title|truncate(60) }}{% endif %}</a>{% endif %}</div>
+  <div class="run-title"><h1>{{ rv.role|role_label }} Run</h1>{{ role(rv.role) }}{{ outcome(rv.outcome) }}</div>
+  <div class="sub"><code>{{ rv.id }}</code><span title="{{ rv.started }}">Started {{ rv.started|ago }}</span></div>
+</div></div>
+
+<div class="grid cols-4 run-stats">
+  <div class="stat t-blue"><div class="v">{{ rv.duration or '–' }}</div><div class="l">{{ 'Running for' if rv.active else 'Duration' }}</div></div>
+  <div class="stat t-violet"><div class="v">{{ rv.tokens_total }}</div><div class="l">Tokens · {{ rv.tokens_in }} in, {{ rv.tokens_out }} out</div></div>
+  <div class="stat t-green"><div class="v">{{ rv.cost|money }}</div><div class="l">Cost</div></div>
+  <div class="stat t-indigo"><div class="v small">{{ run.model or '–' }}</div><div class="l">Model</div></div>
+</div>
+
+{% if run.summary %}<div class="card summary-card"><h3>Summary</h3>
+  {% if summary_short %}<p class="prose" style="margin-top:.4rem">{{ run.summary|trim }}</p>
+  {% else %}<p style="margin-top:.4rem">{{ rv.headline }}</p>
+  <details class="raw" id="run-summary"><summary>Show full text</summary><div class="raw-body"><div class="prose">{{ run.summary|trim }}</div></div></details>{% endif %}
+</div>{% endif %}
+
+{% if run.test_output %}<div class="card test-card">
+  <h3>Tests</h3>
+  {% if run.outcome in ('tests_passed', 'tests_failed') %}{{ outcome(run.outcome) }}{% else %}{{ pill('Test Output', 'gray') }}{% endif %}
+  <details class="raw" id="run-tests"><summary>Show test output</summary><div class="raw-body"><pre>{{ run.test_output }}</pre></div></details>
+</div>{% endif %}
+
+{% if artifacts %}<div class="card"><h3>Artifacts <span class="mut sm">({{ artifacts|length }})</span></h3>
+  <div class="arts">{% for a in artifacts %}<a class="art" href="/runs/{{ run.id }}/artifacts/{{ a.path }}" title="{{ a.path }}">
+    {% if a.image %}<img src="/runs/{{ run.id }}/artifacts/{{ a.path }}" alt="{{ a.path }}" loading="lazy">{% endif %}
+    <div class="nm">{{ a.path }}</div><div class="sz">{{ '{:,}'.format(a.size) }} bytes</div></a>{% endfor %}</div>
+</div>{% endif %}
+
+<details class="raw" id="run-meta"><summary>Run details</summary><div class="raw-body"><dl class="kv">
+  <dt>Prompt</dt><dd>{{ run.prompt_path or '–' }}{% if run.prompt_version %} v{{ run.prompt_version }}{% endif %}</dd>
+  <dt>Release</dt><dd>{{ run.release_sha or '–' }}</dd>
+  <dt>Branch</dt><dd>{{ run.branch or '–' }}</dd>
+  <dt>Head</dt><dd>{{ run.head_sha or '–' }}</dd>
+  <dt>Started</dt><dd>{{ run.started or '–' }}</dd>
+  <dt>Finished</dt><dd>{{ run.finished or '–' }}</dd>
+</dl></div></details>
+
+<div class="section"><h2>Activity</h2><span class="mut sm">{{ feed|length }} step{{ '' if feed|length == 1 else 's' }}, latest first</span></div>
+<div class="card flush"><div class="feed">
+{% if feed or rv.active %}<ol class="timeline">
+{% if rv.active %}<li class="t-blue step"><div class="step-h"><span class="step-title">Working{{ running() }}</span></div></li>{% endif %}
+{% for s in feed %}<li class="t-{{ s.tone }} step{{ ' quiet' if s.quiet }}">
+  <div class="step-h"><span class="step-title">{{ s.title }}</span>{% if s.summary %}<span class="step-sum">{{ s.summary }}</span>{% endif %}
+    {% if s.when %}<span class="step-when" title="{{ s.when }}">{{ s.when|ago }}</span>{% endif %}</div>
+  {% if s.result %}<div class="step-res">{{ s.result }}</div>{% endif %}
+  {% if s.sections %}<details class="raw" id="{{ s.id }}"><summary>Show details</summary><div class="raw-body">
+    {% for sec in s.sections %}<div class="lbl">{{ sec.label }}</div>{% if sec.code %}<pre>{{ sec.text }}</pre>{% else %}<div class="prose">{{ sec.text }}</div>{% endif %}{% endfor %}
+  </div></details>{% endif %}
+</li>{% endfor %}
+</ol>{% else %}{{ empty("No activity recorded yet.") }}{% endif %}
+</div></div>

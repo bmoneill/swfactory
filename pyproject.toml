@@ -19,7 +19,7 @@ factory = "factory.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-factory = ["agents/prompts/*.md", "web/templates/*.html"]
+factory = ["agents/prompts/*.md", "web/templates/*.html", "web/static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

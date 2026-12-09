@@ -1,0 +1,7 @@
+{% from "_ui.html" import status, pill, avatar %}
+<span hidden data-status-key="{{ issue.status.value }}"></span>
+{{ status(issue.status) }}
+<span class="sub-item">{{ avatar(issue.origin) }} Opened by {{ issue.origin|actor_label }}{% if issue.created %} <span class="faint" title="{{ issue.created }}">· {{ issue.created|ago }}</span>{% endif %}</span>
+<span class="sub-item" title="Total spend on this issue">{{ cost|money }} spent</span>
+{% if issue.branch %}<code class="chip" title="Branch">{{ issue.branch }}</code>{% endif %}
+{% for l in issue.labels %}{{ pill(l|humanize, 'gray') }}{% endfor %}

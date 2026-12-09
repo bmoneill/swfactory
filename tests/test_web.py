@@ -165,8 +165,8 @@ def test_default_names(client):
     login(client)
     client.fx.stores["project"].create(title="Bug", body="b", actor="human:admin")
     page = client.get("/").text
-    assert "<strong>Software Factory</strong>" in page
-    assert "<td>project</td>" in page
+    assert "</span>Software Factory</a>" in page
+    assert '<span class="tgt">project #0001</span>' in page
 
 
 def test_title_and_project_name(tmp_path):
@@ -175,11 +175,11 @@ def test_title_and_project_name(tmp_path):
     login(c)
     c.fx.stores["project"].create(title="Bug", body="b", actor="human:admin")
     page = c.get("/").text
-    assert "<strong>Acme &lt;Factory&gt;</strong>" in page
-    assert "<td>overachiever</td>" in page and "<td>project</td>" not in page
+    assert "</span>Acme &lt;Factory&gt;</a>" in page
+    assert '<span class="tgt">overachiever #0001</span>' in page and "project #0001" not in page
     nav = page.split("</nav>")[0]
     assert "overachiever" not in nav          # the nav shows only the factory title
-    assert "overachiever #0001" in c.get("/issues/project/0001").text
+    assert ">overachiever</a> / #0001" in c.get("/issues/project/0001").text   # breadcrumb
     new = c.get("/issues/new").text
     assert 'value="project">overachiever<' in new  # the form still posts the target key
     assert c.get("/issues?target=project").status_code == 200

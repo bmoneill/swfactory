@@ -1,7 +1,19 @@
-{% extends "base.html" %}{% block body %}<h1>Runs</h1>
-<table><tr><th>Run</th><th>Target</th><th>Issue</th><th>Role</th><th>Description</th><th>Outcome</th><th>Tokens</th><th>Cost</th></tr>
-{% for r in runs %}{% set title = titles.get((r.target, r.issue_id)) %}<tr><td><a href="/runs/{{ r.id }}">{{ r.id }}</a></td><td>{{ target_label(r.target) }}</td>
-<td>{% if r.issue_id %}<a href="/issues/{{ r.target }}/{{ r.issue_id }}">{{ r.issue_id }}</a>{% endif %}</td><td>{{ r.role }}</td>
-<td>{% if r.summary %}{{ r.summary | truncate(140) }}{% else %}<span class="mut">{{ r.role }}{% if title %}: {{ title }}{% endif %}</span>{% endif %}</td>
-<td>{{ r.outcome or r.status }}</td><td>{{ r.tokens_in + r.tokens_out }}</td><td>${{ '%.2f' % r.cost }}</td></tr>
-{% else %}<tr><td colspan="8" class="mut">No runs.</td></tr>{% endfor %}</table>{% endblock %}
+{% extends "base.html" %}
+{% from "_ui.html" import pill %}
+{% block title %}Runs · {{ factory_title }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/runs.css">{% endblock %}
+{% block body %}
+<div class="page-head"><div><h1>Runs</h1>
+<div class="sub"><span>{{ total }} run{{ '' if total == 1 else 's' }}</span>{% if running_count %}{{ pill(running_count ~ ' running', 'blue', live=True) }}{% endif %}</div></div></div>
+
+<div class="filter-rows">
+  <div class="chips"><span class="lbl">Role</span>
+    <a class="chip {{ 'on' if not role_f }}" href="{{ chip_url('', state_f) }}">All</a>
+    {% for k, label in role_chips %}<a class="chip {{ 'on' if role_f == k }}" href="{{ chip_url(k, state_f) }}">{{ label }}</a>{% endfor %}</div>
+  <div class="chips"><span class="lbl">State</span>
+    <a class="chip {{ 'on' if not state_f }}" href="{{ chip_url(role_f, '') }}">All</a>
+    {% for k, label in state_chips %}<a class="chip {{ 'on' if state_f == k }}" href="{{ chip_url(role_f, k) }}">{{ label }}</a>{% endfor %}</div>
+</div>
+
+<div class="card flush" id="runs-live"{% if running_count %} data-live-src="/runs/live/list{{ live_qs }}" data-live-every="4000"{% endif %}>{% include "_runs_rows.html" %}</div>
+{% endblock %}

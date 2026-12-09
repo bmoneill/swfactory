@@ -1,14 +1,65 @@
-{% extends "base.html" %}{% block body %}
-<h1>Dashboard</h1>
-{% if paused %}<div class="flash warn">The factory is paused. <a href="/controls">Controls</a></div>{% endif %}
-<h2>Needs your attention <span class="tag">{{ attention|length }}</span></h2>
-<table><tr><th>#</th><th>Target</th><th>Title</th><th>Status</th><th>Action</th></tr>
-{% for i in attention %}{% set a = attention_map[i.status] %}<tr><td><a href="/issues/{{ i.target }}/{{ i.id }}">{{ i.id }}</a></td><td>{{ target_label(i.target) }}</td><td>{{ i.title }}</td>
-<td><span class="tag">{{ i.status.value }}</span></td><td><a href="/issues/{{ i.target }}/{{ i.id }}{{ a[1] }}">{{ a[0] }}</a></td></tr>
-{% else %}<tr><td colspan="5" class="mut">Nothing needs your attention.</td></tr>{% endfor %}</table>
-<h2>Recent issues <a class="mut" href="/issues" style="font-size:13px;font-weight:normal">view all</a></h2>
-<table><tr><th>#</th><th>Target</th><th>Title</th><th>Status</th><th>Origin</th><th>Cost</th></tr>
-{% for i in recent %}<tr><td><a href="/issues/{{ i.target }}/{{ i.id }}">{{ i.id }}</a></td><td>{{ target_label(i.target) }}</td><td>{{ i.title }}</td>
-<td><span class="tag">{{ i.status.value }}</span></td><td class="mut">{{ i.origin }}</td><td class="mut">${{ '%.2f' % costs[(i.target,i.id)] }}</td></tr>
-{% else %}<tr><td colspan="6" class="mut">No issues yet. <a href="/issues/new">Create one</a>.</td></tr>{% endfor %}</table>
+{% extends "base.html" %}
+{% from "_ui.html" import status, role, running, empty %}
+{% macro origin_label(i) %}{% if i.is_agent_origin %}Agent: {{ i.origin|actor_label }}{% else %}Human{% endif %}{% endmacro %}
+{% block head %}<style>
+.tiles{display:grid;gap:.8rem;grid-template-columns:repeat(4,minmax(0,1fr))}
+@media(max-width:760px){.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+a.stat{display:block;color:inherit;transition:transform .12s,box-shadow .12s}
+a.stat:hover{text-decoration:none;transform:translateY(-1px);box-shadow:var(--shadow-lg)}
+.paused{display:flex;align-items:center;gap:.4rem .8rem;flex-wrap:wrap;margin:0 0 1rem;padding:.8rem 1.1rem;border-radius:var(--radius);
+  background:color-mix(in srgb,var(--warn) 12%,var(--surface));border:1px solid color-mix(in srgb,var(--warn) 35%,var(--line));color:var(--warn);font-weight:600}
+.paused .grow{color:var(--fg);font-weight:500}
+.item{flex-wrap:wrap}
+.item .main{flex:1;min-width:14rem}
+.item .meta{display:flex;gap:.3rem .7rem;flex-wrap:wrap;align-items:center;margin-top:.2rem;color:var(--mut);font-size:12.5px}
+.item .side{display:flex;align-items:center;gap:.7rem;margin-left:auto}
+.item .ttl a{color:var(--fg)}
+.item .ttl a:hover{color:var(--acc);text-decoration:none}
+.tgt{font-family:var(--mono);font-size:12px;color:var(--mut)}
+.cost{font-variant-numeric:tabular-nums;color:var(--mut);font-size:12.5px;min-width:3.4rem;text-align:right}
+.hello{color:var(--mut);margin:.3rem 0 0}
+.badge-n{display:inline-grid;place-items:center;min-width:1.5rem;height:1.5rem;padding:0 .4rem;border-radius:99px;font-size:12px;font-weight:700;color:var(--tc);background:var(--tb)}
+.strip{display:flex;gap:.6rem;flex-wrap:wrap;padding:.75rem 1.15rem}
+.run-chip{display:inline-flex;align-items:center;gap:.5rem;padding:.3rem .7rem;border:1px solid var(--line);border-radius:99px;background:var(--surface-2);font-size:12.5px;color:var(--mut)}
+.run-chip:hover{text-decoration:none;border-color:var(--line-2)}
+</style>{% endblock %}
+{% block body %}
+<div class="page-head"><div><h1>Dashboard</h1><p class="hello">What the factory is doing, and what needs you.</p></div></div>
+{% if paused %}<div class="paused"><span>⏸ The factory is paused</span><span class="grow">Agents will not start new work until you resume.</span><a class="btn sm" href="/controls">Open Controls</a></div>{% endif %}
+
+<div class="tiles">
+ <a class="stat t-orange" href="#attention"><div class="v">{{ attention|length }}</div><div class="l">Needs your attention</div></a>
+ <a class="stat t-amber" href="/issues?status=in_progress"><div class="v">{{ n_in_progress }}</div><div class="l">In progress</div></a>
+ <a class="stat t-indigo" href="/issues?status=in_review"><div class="v">{{ n_in_review }}</div><div class="l">In review</div></a>
+ <a class="stat t-green" href="/controls"><div class="v">{{ cost_today|money }}</div><div class="l">Cost today</div></a>
+</div>
+
+{% if active_runs %}
+<div class="section"><h2>Working right now</h2></div>
+<div class="card flush"><div class="strip">{% for r in active_runs %}<a class="run-chip" href="/runs/{{ r.id }}">{{ role(r.role) }} <span class="tgt">{{ target_label(r.target) }} #{{ r.issue_id }}</span>{{ running() }}</a>{% endfor %}</div></div>
+{% endif %}
+
+<div class="section" id="attention"><h2>Needs your attention</h2>{% if attention %}<span class="badge-n t-orange">{{ attention|length }}</span>{% endif %}</div>
+<div class="card flush">
+{% if attention %}<ul class="list">
+{% for i in attention %}{% set a = attention_map[i.status] %}
+<li class="item"><div class="main">
+ <div class="ttl"><a href="/issues/{{ i.target }}/{{ i.id }}">{{ i.title }}</a></div>
+ <div class="meta">{{ status(i.status) }}<span class="tgt">{{ target_label(i.target) }} #{{ i.id }}</span><span>{{ origin_label(i) }}</span><span>{{ i.created|ago }}</span></div></div>
+ <div class="side"><a class="btn sm{{ ' primary' if i.status.value == 'in_review' }}" href="/issues/{{ i.target }}/{{ i.id }}{{ a[1] }}">{{ a[0] }} →</a></div></li>
+{% endfor %}</ul>
+{% else %}{{ empty("All clear. Nothing needs your attention right now.") }}{% endif %}
+</div>
+
+<div class="section"><h2>Recent issues</h2><a class="sm" href="/issues">View all →</a></div>
+<div class="card flush">
+{% if recent %}<ul class="list">
+{% for i in recent %}
+<li class="item"><div class="main">
+ <div class="ttl"><a href="/issues/{{ i.target }}/{{ i.id }}">{{ i.title }}</a></div>
+ <div class="meta">{{ status(i.status) }}<span class="tgt">{{ target_label(i.target) }} #{{ i.id }}</span><span>{{ origin_label(i) }}</span><span>{{ i.created|ago }}</span></div></div>
+ <div class="side"><span class="cost" title="Total cost so far">{{ costs[(i.target, i.id)]|money }}</span></div></li>
+{% endfor %}</ul>
+{% else %}<div class="empty">No issues yet. <a href="/issues/new">Create the first one</a>.</div>{% endif %}
+</div>
 {% endblock %}

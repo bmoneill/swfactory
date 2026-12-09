@@ -10,7 +10,10 @@ from ...orchestrator import artifacts as artifact_store
 from ...orchestrator.budget import LIMITS
 from ...orchestrator.merge import MergeError, merge_issue
 from ...sandbox.base import SandboxError, confine
+from .. import run_view
 from ..auth import check_csrf, require_perm, require_user
+from ..issue_view import build_timeline, is_live, run_rows
+from ..present import run_active
 
 router = APIRouter()
 
@@ -48,7 +51,8 @@ def get_issue(request: Request, target: str, iid: str):
 
 def back(target: str, iid: str, msg: str = "", err: str = ""):
     from urllib.parse import quote
-    q = (f"?msg={quote(msg)}" if msg else "") + (f"?err={quote(err)}" if err else "")
+    q = "&".join(p for p in (f"msg={quote(msg)}" if msg else "", f"err={quote(err)}" if err else "") if p)
+    q = f"?{q}" if q else ""
     return RedirectResponse(f"/issues/{target}/{iid}{q}", status_code=303)
 
 
@@ -70,9 +74,12 @@ def dashboard(request: Request, session=Depends(require_user)):
     attention = sorted((i for i in issues if i.status in ATTENTION),
                        key=lambda i: (order.index(i.status), i.created, i.id))
     recent = sorted(issues, key=lambda i: (i.created, i.id), reverse=True)[:RECENT_LIMIT]
+    counts = {s: sum(1 for i in issues if i.status == s) for s in (Status.IN_PROGRESS, Status.IN_REVIEW)}
+    active_runs = [r for r in fx.db.list_runs(limit=30) if run_active(r)]
     return render(request, "dashboard.html", session, attention=attention, recent=recent, attention_map=ATTENTION,
                   costs={(i.target, i.id): fx.db.issue_cost(i.target, i.id) for i in recent},
-                  paused=fx.budget.paused, cost_today=fx.db.cost_today())
+                  n_in_progress=counts[Status.IN_PROGRESS], n_in_review=counts[Status.IN_REVIEW],
+                  active_runs=active_runs, paused=fx.budget.paused, cost_today=fx.db.cost_today())
 
 
 @router.get("/issues", response_class=HTMLResponse)
@@ -132,20 +139,31 @@ async def new_issue(request: Request, session=Depends(require_perm("issues.creat
 def issue_detail(request: Request, target: str, iid: str, session=Depends(require_user)):
     fx = request.app.state.fx
     issue = get_issue(request, target, iid)
-    store = fx.stores[target]
-    bodies = {c.n: c for c in issue.comments}
-    timeline = []
-    for h in store.history(iid):
-        t = h["trailers"]
-        entry = {"date": h["date"], "actor": t.get("Actor", ""), "action": t.get("Action", ""),
-                 "from": t.get("From", ""), "to": t.get("To", ""), "reason": t.get("Reason", ""),
-                 "run": t.get("Run", ""), "sha": h["sha"][:8], "comment": None}
-        if t.get("Comment"):
-            entry["comment"] = bodies.get(int(t["Comment"]))
-        timeline.append(entry)
-    return render(request, "issue.html", session, issue=issue, timeline=timeline,
-                  runs=fx.db.list_runs(target=target, issue_id=iid), cost=fx.db.issue_cost(target, iid),
+    runs = fx.db.list_runs(target=target, issue_id=iid)
+    questions = [c for c in issue.comments if c.kind == "question"]
+    return render(request, "issue.html", session, issue=issue, timeline=build_timeline(fx.stores[target], issue, runs),
+                  runs=run_rows(runs), cost=fx.db.issue_cost(target, iid), question=questions[-1] if questions else None,
                   msg=request.query_params.get("msg", ""), err=request.query_params.get("err", ""))
+
+
+LIVE_PARTS = {"header": "_issue_header.html", "timeline": "_issue_timeline.html", "runs": "_issue_runs.html"}
+
+
+@router.get("/issues/{target}/{iid}/live/{part}", response_class=HTMLResponse)
+def issue_live(request: Request, target: str, iid: str, part: str, session=Depends(require_user)):
+    """HTML fragments polled by the issue page (see static/live.js). `X-Live-Done: 1` tells it to stop polling."""
+    if part not in LIVE_PARTS:
+        raise HTTPException(404)
+    fx = request.app.state.fx
+    issue = get_issue(request, target, iid)
+    runs = fx.db.list_runs(target=target, issue_id=iid)
+    resp = render(request, LIVE_PARTS[part], session, issue=issue, cost=fx.db.issue_cost(target, iid),
+                  timeline=build_timeline(fx.stores[target], issue, runs) if part == "timeline" else [],
+                  runs=run_rows(runs))
+    resp.headers["Cache-Control"] = "no-store"
+    if not is_live(issue, runs):
+        resp.headers["X-Live-Done"] = "1"
+    return resp
 
 
 def _human_transition(request, session, target, iid, to: Status, reason: str = "", comment_kind: str = ""):
@@ -210,7 +228,10 @@ def review_page(request: Request, target: str, iid: str, session=Depends(require
     diff = repo.diff(issue.branch) if head else ""
     impl_runs = [r for r in fx.db.list_runs(target=target, issue_id=iid, role="implement") if r["head_sha"] == issue.head_sha]
     arts = [artifact_store.describe(a) for a in fx.db.list_artifacts(impl_runs[0]["id"])] if impl_runs else []
+    from .. import diffview
+    dfiles = diffview.parse_diff(diff)
     return render(request, "review.html", session, issue=issue, diff=diff, files=files, head=head,
+                  dfiles=dfiles, dstats=diffview.stats(dfiles), impl=impl_runs[0] if impl_runs else None,
                   artifacts=arts, artifact_run=impl_runs[0]["id"] if impl_runs else "",
                   stale=head != issue.head_sha,
                   hits=protected_hits(files, fx.cfg.targets[target].protected_paths),
@@ -263,20 +284,38 @@ async def reject_review(request: Request, target: str, iid: str, session=Depends
 
 # ---------------------------------------------------------------- runs
 @router.get("/runs", response_class=HTMLResponse)
-def runs_list(request: Request, session=Depends(require_user)):
-    fx = request.app.state.fx
-    titles = {(n, i.id): i.title for n, st in fx.stores.items() for i in st.list()}
-    return render(request, "runs.html", session, runs=fx.db.list_runs(limit=200), titles=titles)
+def runs_list(request: Request, session=Depends(require_user), role: str = "", state: str = ""):
+    return render(request, "runs.html", session, **run_view.runs_list_context(request.app.state.fx, role, state))
+
+
+@router.get("/runs/live/list", response_class=HTMLResponse)
+def runs_list_live(request: Request, session=Depends(require_user), role: str = "", state: str = ""):
+    """Live fragment for the runs list; declared before ``/runs/{run_id}``. Polling stops once nothing is running."""
+    ctx = run_view.runs_list_context(request.app.state.fx, role, state)
+    resp = render(request, "_runs_rows.html", session, **ctx)
+    if not ctx["running_count"]:
+        resp.headers["X-Live-Done"] = "1"
+    return resp
 
 
 @router.get("/runs/{run_id}", response_class=HTMLResponse)
 def run_detail(request: Request, run_id: str, session=Depends(require_user)):
-    db = request.app.state.fx.db
-    run = db.get_run(run_id)
-    if not run:
+    ctx = run_view.run_detail_context(request.app.state.fx, run_id)
+    if not ctx:
         raise HTTPException(404)
-    return render(request, "run.html", session, run=run, steps=db.steps(run_id),
-                  artifacts=[artifact_store.describe(a) for a in db.list_artifacts(run_id)])
+    return render(request, "run.html", session, **ctx)
+
+
+@router.get("/runs/{run_id}/live", response_class=HTMLResponse)
+def run_live(request: Request, run_id: str, session=Depends(require_user)):
+    """Live fragment: header, stats and the activity feed. ``X-Live-Done`` once the run has finished."""
+    ctx = run_view.run_detail_context(request.app.state.fx, run_id)
+    if not ctx:
+        raise HTTPException(404)
+    resp = render(request, "_run_live.html", session, **ctx)
+    if not ctx["rv"]["active"]:
+        resp.headers["X-Live-Done"] = "1"
+    return resp
 
 
 @router.get("/runs/{run_id}/artifacts/{path:path}")

@@ -219,7 +219,9 @@ def test_banner_only_for_signed_in_users(client):
     assert "deploy-banner" not in client.get("/login").text
     login(client)
     page = client.get("/").text
-    assert 'id="deploy-banner"' in page and "/deploy/status" in page and "Restart requested" in page
+    assert 'id="deploy-banner"' in page and '<script src="/static/deploy.js"' in page
+    js = client.get("/static/deploy.js").text
+    assert "/deploy/status" in js and "Restart requested" in js
 
 
 def merge_as_factory(client, monkeypatch):

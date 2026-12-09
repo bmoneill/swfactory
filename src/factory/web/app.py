@@ -6,9 +6,11 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from ..core.users import UserStore
+from . import present
 from .auth import Auth, NotAuthenticated, PasswordChangeRequired
 from .mail import make_mailer
 from .routes import accounts, views
@@ -35,6 +37,8 @@ def create_app(fx, scheduler=None, secure_cookies: bool = False) -> FastAPI:
     app.state.auth.seed_admin(s)
     app.state.templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
     app.state.templates.env.globals.update(factory_title=s.title, target_label=fx.cfg.target_label)
+    present.install(app.state.templates.env)
+    app.mount("/static", StaticFiles(directory=str(Path(__file__).parent / "static")), name="static")
 
     @app.exception_handler(NotAuthenticated)
     async def _unauth(request: Request, exc: NotAuthenticated):

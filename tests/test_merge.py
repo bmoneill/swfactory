@@ -86,7 +86,7 @@ def test_review_page_and_web_merge(env):
     tok = lambda h: re.search(r'name="csrf" value="([^"]+)"', h).group(1)
     c.post("/login", data={"username": "admin", "password": "pw", "csrf": tok(c.get("/login").text)})
     page = c.get("/issues/project/0001/review")
-    assert page.status_code == 200 and "def subtract" in page.text and "Advisory agent review" in page.text
+    assert page.status_code == 200 and "def subtract" in page.text and "Advisory review" in page.text
     sha = re.search(r'name="sha" value="([0-9a-f]{40})"', page.text).group(1)
     r = c.post("/issues/project/0001/merge", data={"csrf": tok(page.text), "sha": sha})
     assert r.status_code == 303 and st.get("0001").status == Status.MERGED

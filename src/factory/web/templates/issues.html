@@ -1,12 +1,40 @@
-{% extends "base.html" %}{% block body %}
-<h1>Issues</h1>
-<form method="get" class="card">
- <select name="target"><option value="">all targets</option>{% for t in targets %}<option value="{{ t }}" {{ 'selected' if f.target==t }}>{{ target_label(t) }}</option>{% endfor %}</select>
- <select name="status"><option value="">any status</option>{% for s in statuses %}<option {{ 'selected' if f.status==s }}>{{ s }}</option>{% endfor %}</select>
- <select name="origin"><option value="">any origin</option><option {{ 'selected' if f.origin=='human' }}>human</option><option {{ 'selected' if f.origin=='agent' }}>agent</option></select>
- <input name="q" value="{{ f.q }}" placeholder="search"><input type="hidden" name="sort" value="{{ sort }}"><input type="hidden" name="dir" value="{{ dir }}"><button>Filter</button></form>
-{% macro th(key, label) %}<th><a href="?{{ {'target': f.target, 'status': f.status, 'origin': f.origin, 'q': f.q, 'sort': key, 'dir': ('asc' if dir == 'desc' else 'desc') if sort == key else 'asc'} | urlencode }}" style="color:inherit;text-decoration:none">{{ label }}{% if sort == key %} {{ '▲' if dir == 'asc' else '▼' }}{% endif %}</a></th>{% endmacro %}
-<table><tr>{{ th('id', '#') }}{{ th('target', 'Target') }}{{ th('title', 'Title') }}{{ th('status', 'Status') }}{{ th('origin', 'Origin') }}{{ th('cost', 'Cost') }}</tr>
-{% for i in issues %}<tr><td><a href="/issues/{{ i.target }}/{{ i.id }}">{{ i.id }}</a></td><td>{{ target_label(i.target) }}</td><td>{{ i.title }}</td>
-<td><span class="tag">{{ i.status.value }}</span></td><td class="mut">{{ i.origin }}</td><td class="mut">${{ '%.2f' % costs[(i.target,i.id)] }}</td></tr>
-{% else %}<tr><td colspan="6" class="mut">No issues.</td></tr>{% endfor %}</table>{% endblock %}
+{% extends "base.html" %}
+{% from "_ui.html" import status, empty %}
+{% block head %}<style>
+.filterbar{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;padding:.8rem 1rem}
+.filterbar input[name=q]{flex:1;min-width:11rem}
+.filterbar select{min-width:8.5rem;flex:1 1 8.5rem}@media(min-width:900px){.filterbar select{flex:0 0 auto}}
+.issues-tbl{min-width:600px}
+.issues-tbl td.t a{color:var(--fg);font-weight:600}
+.issues-tbl td.t a:hover{color:var(--acc);text-decoration:none}
+.issues-tbl .tgt{font-family:var(--mono);font-size:12px;color:var(--mut);white-space:nowrap}
+.issues-tbl .num{text-align:right;color:var(--mut)}
+.issues-tbl th.r{text-align:right}
+.issues-tbl .sorted{color:var(--acc)}
+.issues-tbl .lbl{display:inline-flex;align-items:center;gap:.35rem;font-size:12.5px;color:var(--mut)}
+.count{color:var(--mut);font-size:13px}
+</style>{% endblock %}
+{% block body %}
+<div class="page-head"><div><h1>Issues</h1><div class="sub"><span class="count">{{ issues|length }} shown</span></div></div></div>
+
+<form method="get" class="card filterbar">
+ <select name="target" aria-label="Target" onchange="this.form.submit()"><option value="">All targets</option>{% for t in targets %}<option value="{{ t }}" {{ 'selected' if f.target==t }}>{{ target_label(t) }}</option>{% endfor %}</select>
+ <select name="status" aria-label="Status" onchange="this.form.submit()"><option value="">Any status</option>{% for s in statuses %}<option value="{{ s }}" {{ 'selected' if f.status==s }}>{{ s|status_label }}</option>{% endfor %}</select>
+ <select name="origin" aria-label="Origin" onchange="this.form.submit()"><option value="">Any origin</option><option value="human" {{ 'selected' if f.origin=='human' }}>Human</option><option value="agent" {{ 'selected' if f.origin=='agent' }}>Agent</option></select>
+ <input name="q" value="{{ f.q }}" placeholder="Search title or description" aria-label="Search"><input type="hidden" name="sort" value="{{ sort }}"><input type="hidden" name="dir" value="{{ dir }}">
+ <button class="primary">Filter</button>{% if f.target or f.status or f.origin or f.q %}<a class="btn ghost" href="/issues">Clear</a>{% endif %}</form>
+
+{% macro th(key, label, right=False) %}<th class="{{ 'r' if right }}"><a href="?{{ {'target': f.target, 'status': f.status, 'origin': f.origin, 'q': f.q, 'sort': key, 'dir': ('asc' if dir == 'desc' else 'desc') if sort == key else 'asc'} | urlencode }}" class="{{ 'sorted' if sort == key }}">{{ label }}{% if sort == key %} {{ '▲' if dir == 'asc' else '▼' }}{% endif %}</a></th>{% endmacro %}
+<div class="card flush"><div class="scroll-x">
+<table class="tbl issues-tbl"><thead><tr>{{ th('title', 'Title') }}{{ th('status', 'Status') }}{{ th('target', 'Target') }}{{ th('origin', 'Origin') }}{{ th('created', 'Created') }}{{ th('cost', 'Cost', True) }}</tr></thead><tbody>
+{% for i in issues %}<tr>
+<td class="t"><a href="/issues/{{ i.target }}/{{ i.id }}">{{ i.title }}</a></td>
+<td>{{ status(i.status) }}</td>
+<td><a class="tgt" href="/issues/{{ i.target }}/{{ i.id }}">{{ target_label(i.target) }} #{{ i.id }}</a></td>
+<td><span class="lbl">{% if i.is_agent_origin %}Agent: {{ i.origin|actor_label }}{% else %}Human{% endif %}</span></td>
+<td class="mut nowrap" title="{{ i.created }}">{{ i.created|ago }}</td>
+<td class="num">{{ costs[(i.target, i.id)]|money }}</td></tr>
+{% endfor %}</tbody></table>
+{% if not issues %}{{ empty("No issues match these filters." if (f.target or f.status or f.origin or f.q) else "No issues yet.") }}{% endif %}
+</div></div>
+{% endblock %}
