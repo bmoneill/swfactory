@@ -1,6 +1,6 @@
 {% from "_ui.html" import pill, role, outcome, empty, running %}
 <div class="page-head"><div>
-  <div class="crumbs"><a href="/runs">Runs</a>{% if rv.issue_id %} › <a href="/issues/{{ rv.target }}/{{ rv.issue_id }}">{{ rv.target }} #{{ rv.issue_id }}{% if rv.issue_title %} · {{ rv.issue_title|truncate(60) }}{% endif %}</a>{% endif %}</div>
+  <div class="crumbs"><a href="/runs">Runs</a>{% if rv.issue_id %} › <a href="/issues/{{ rv.target }}/{{ rv.issue_id }}">{{ target_label(rv.target) }} #{{ rv.issue_id }}{% if rv.issue_title %} · {{ rv.issue_title|truncate(60) }}{% endif %}</a>{% endif %}</div>
   <div class="run-title"><h1>{{ rv.role|role_label }} Run</h1>{{ role(rv.role) }}{{ outcome(rv.outcome) }}</div>
   <div class="sub"><code>{{ rv.id }}</code><span title="{{ rv.started }}">Started {{ rv.started|ago }}</span></div>
 </div></div>

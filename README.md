@@ -4,8 +4,8 @@ A baseline, self-improving, git-based software factory.
 
 ## What it is
 
-This is a proof-of-concept for a software factory that can manage the entire
-lifecycle of a software project, from issue tracking to code review and
+This is a proof-of-concept for a self-improving software factory that can manage
+the entire lifecycle of a software project, from issue tracking to code review and
 deployment. It is designed to be self-improving, meaning it can learn from past
 experiences and improve its processes over time.
 
@@ -19,6 +19,15 @@ experiences and improve its processes over time.
   code and issues.
 - Agents manage the vast majority of the work, with humans only needed for
   triage, final review, and deployment.
+
+## Self-Improvement
+
+This repository is the base. It is most likely not the best solution for your project.
+Many features are intentionally missing because they may not apply to your project.
+For example, you may want to have a different issue lifecycle, or maybe you are
+building a UI-heavy app and want agents to generate screenshots and videos for review.
+You can ask the factory to add new features, and it will implement them, test
+them, and deploy them to itself.
 
 ## SDLC
 
@@ -124,7 +133,14 @@ export OPENAI_API_KEY="sk-..."            # only if a role uses openai:
 
 `factory hash-password` needs an interactive terminal. The admin password
 lives only in the hash, and the admin username is `admin` by default (set in
-`[server]`). API keys stay in the host process. They never enter the sandbox.
+`[server]`). The hash only **seeds the first admin**: once the factory has
+started, users live in the database and later changes to the variable are
+ignored. Change passwords in the UI or with `factory user set-password`. API keys stay in the host process. They never enter the sandbox.
+
+To name your deployment, set `title` (shown in the nav bar and page titles) and
+`project_name` (what the project target is called throughout the UI, e.g.
+`overachiever`) in `[server]`. The target key in `[targets.<key>]` stays the
+internal identifier, so changing `project_name` never touches your data.
 
 ### 6. Start the factory
 
@@ -132,13 +148,62 @@ lives only in the hash, and the admin username is `admin` by default (set in
 factory serve
 ```
 
-Open <http://127.0.0.1:8000>, log in as the admin, and check the Issues page. `serve`
+Open <http://127.0.0.1:8000>, sign in as the admin, and check the Issues page. `serve`
 starts the web UI and the orchestrator in one process. It binds to `127.0.0.1`
 by default. To reach it from another machine, put a TLS reverse proxy in front
 of it. Do not change the bind address without one.
 
 If you see `warning: no admin password hash configured`, step 5 was skipped.
 Set the variable and restart.
+
+#### Email sign-in codes
+
+By default, signing in is a password followed by a 6-digit code emailed to
+the user, so `factory serve` refuses to start until a mailer is configured:
+
+```toml
+[server]
+public_url = "https://factory.example.com"   # used for the sign-in link in invitations
+admin_email = "you@example.com"              # where the first admin gets codes (or FACTORY_ADMIN_EMAIL)
+
+[email]
+kind = "smtp"
+host = "smtp.example.com"
+port = 587                                   # STARTTLS; port 465 uses implicit TLS
+username = "factory"
+from_addr = "factory@example.com"
+```
+
+Put the SMTP password in `FACTORY_SMTP_PASSWORD`, never in the file. For a
+local trial use `kind = "outbox"`, which writes messages (codes and
+passwords included, in plaintext) to `data/outbox/`, or set
+`[auth] two_factor = "off"` to sign in with a password only. When
+`two_factor` is not set, codes are on exactly when `[email]` is configured, so
+an existing install without a mailer keeps starting (password only, with a
+warning). Email 2FA protects against a guessed or leaked password, not a
+compromised mailbox.
+
+#### Users and permissions
+
+Admins invite people from **Users**: pick a username, an email address and a
+role (`viewer`, `contributor`, `reviewer`, `operator`, `admin`, or custom
+permissions). The factory generates a secure temporary password and emails it
+to the user with a sign-in link; the admin never sees it. The user signs in,
+enters the emailed code, and must choose their own password before doing
+anything else. The temporary password expires after `[auth] temp_password_hours`
+(default 72); use **Resend invite** to issue a new one. Everyone can change
+their own password under **account**. The **Audit** page records sign-ins and
+every user change (never passwords or codes).
+
+If you are locked out, anyone who can run commands on the host can recover:
+
+```bash
+factory user list
+factory user set-password <name>           # prompts; no email needed
+factory user set-email <name> --email you@example.com
+factory user invite <name>                 # emails a new temporary password
+factory user create <name> --email a@b.com --role admin
+```
 
 ### 7. File your first issue
 
@@ -160,7 +225,16 @@ and merge, request changes, or reject.
 The supervisor runs the live factory from `releases/<sha>/`, with a `current`
 symlink. After a merge to the `factory` target it builds a new release, runs
 the smoke test, restarts the service, polls `/healthz`, and rolls back on
-failure.
+failure. While it works, a banner at the top of every page shows its progress
+and the page reloads when the new release is up.
+
+**Controls → Restart the factory** (permission `deploy.restart`) restarts the
+running release, for example to pick up changes to `factory.toml`. Runs in
+progress are interrupted: their issues are marked `blocked` and need to be
+re-accepted. Restart and deploy status need a supervisor that reports status;
+without one the button is disabled, and merging a factory issue warns that the
+merge may not be deployed. A supervisor started before this feature still
+deploys merges but reports nothing until it is restarted by hand.
 
 ```bash
 factory release <sha>        # bootstrap: build a release from a commit and point `current` at it
@@ -175,7 +249,9 @@ the supervisor.
 | Symptom                                                   | Likely cause                                                                                                |
 | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | `LocalSandbox is unsandboxed; set FACTORY_ALLOW_UNSAFE=1` | `[sandbox] kind = "local"` without the opt-in variable. Use Docker, or set the variable for a trusted trial |
-| Nobody can log in                                         | `FACTORY_ADMIN_PASSWORD_HASH` is unset or was generated in a different shell                                |
+| Nobody can log in                                         | `FACTORY_ADMIN_PASSWORD_HASH` was unset on the first start (it only seeds the admin), or no email address / mailer for the code. Use `factory user …` |
+| `factory serve` exits: `two_factor = "email" needs a mailer` | configure `[email]`, or set `[auth] two_factor = "off"`                                              |
+| `factory serve` exits: `server.admin_user` / `server.admin_email` …   | the first admin is seeded from these on the first start: use a valid username, and set an email address when codes are on |
 | Runs fail with a provider error                           | the API key for that role's provider is missing from the environment of the `factory serve` process         |
 | Runs stop on a budget limit                               | a `[budget]` cap was reached. Raise it in `factory.toml`                                                    |
 | `pytest` or smoke fails after a fresh clone               | check the Python version (3.11+) and that you ran `pip install -e ".[dev]"` inside the venv                 |
@@ -187,7 +263,6 @@ project (or a type of project) should not be committed here.
 
 General improvements to the factory itself are welcome. Please open an issue
 for any bug or feature request, and submit a pull request for any code change.
-t
 
 ### Next steps
 

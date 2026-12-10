@@ -31,6 +31,19 @@ CREATE TABLE IF NOT EXISTS artifacts(
 CREATE INDEX IF NOT EXISTS artifacts_run ON artifacts(run_id);
 CREATE TABLE IF NOT EXISTS counters(day TEXT, name TEXT, n INTEGER, PRIMARY KEY(day, name));
 CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS users(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE, email TEXT NOT NULL DEFAULT '',
+  password_hash TEXT NOT NULL DEFAULT '', perms TEXT NOT NULL DEFAULT '[]', disabled INTEGER NOT NULL DEFAULT 0,
+  must_change INTEGER NOT NULL DEFAULT 0, temp_expires REAL, epoch INTEGER NOT NULL DEFAULT 0,
+  invite_state TEXT NOT NULL DEFAULT '', last_login TEXT, created TEXT, created_by TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS users_email ON users(lower(email)) WHERE email != '';
+CREATE TABLE IF NOT EXISTS login_challenges(
+  id TEXT PRIMARY KEY, user_id INTEGER, code_hash TEXT, expires REAL, attempts INTEGER NOT NULL DEFAULT 0,
+  consumed INTEGER NOT NULL DEFAULT 0, last_sent REAL, created REAL);
+CREATE INDEX IF NOT EXISTS challenges_user ON login_challenges(user_id);
+CREATE TABLE IF NOT EXISTS audit(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, actor TEXT, action TEXT, subject TEXT, detail TEXT);
+CREATE TABLE IF NOT EXISTS revoked_sessions(sid TEXT PRIMARY KEY, expires REAL);
 """
 
 FEEDBACK_CATEGORIES = ("tool_problem", "prompt_unclear", "missing_context",

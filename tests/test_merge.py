@@ -81,6 +81,7 @@ def test_review_page_and_web_merge(env):
     from factory.web.auth import hash_password
     fx, st, _ = env
     fx.cfg.server.admin_password_hash = hash_password("pw")
+    fx.cfg.auth.two_factor = "off"
     c = TestClient(create_app(fx), follow_redirects=False)
     tok = lambda h: re.search(r'name="csrf" value="([^"]+)"', h).group(1)
     c.post("/login", data={"username": "admin", "password": "pw", "csrf": tok(c.get("/login").text)})

@@ -1,0 +1,267 @@
+"""The supervisor's request/status channels, restart, and the deploy notices in the web UI."""
+import json
+import time
+
+import pytest
+
+from factory.core.config import from_dict
+from factory.deploy import release, supervisor
+from factory.deploy.supervisor import Supervisor
+from factory.web.routes import views
+from tests.test_web import login, make_client, token
+
+
+@pytest.fixture
+def client(tmp_path):
+    return make_client(tmp_path)
+
+
+def write_status(c, **kw):
+    now = time.time()
+    release.write_status(c.fx.cfg.data_dir, {"state": "idle", "sha": "", "message": "", "updated": now,
+                                             "heartbeat": now, **kw})
+
+
+# ---------------------------------------------------------------- the request / status files
+def test_request_channel(tmp_path):
+    assert release.request_restart(tmp_path, "abc123", by="human:bob")
+    req = release.read_request(tmp_path)
+    assert req["action"] == "restart" and req["sha"] == "abc123" and req["by"] == "human:bob"
+    assert not release.request_restart(tmp_path, "abc123")          # one pending request at a time
+    assert sorted(f.name for f in (tmp_path / "deploy").iterdir()) == ["request.json"]   # no temp files left
+    release.request_deploy(tmp_path, "f" * 40, by="human:bob")       # a deploy replaces a pending restart
+    req = release.read_request(tmp_path)
+    assert req["action"] == "deploy" and req["sha"] == "f" * 40
+    assert not release.request_restart(tmp_path, "abc123")          # ... but a restart never replaces a deploy
+    assert release.read_request(tmp_path)["action"] == "deploy"
+
+
+def test_deploy_state(tmp_path):
+    assert release.deploy_state(tmp_path) == {"online": False, "state": "idle", "sha": "", "message": "",
+                                              "updated": 0, "active": False, "recent": False, "action": ""}
+    release.request_deploy(tmp_path, "e" * 40)                       # nobody is reporting: a warning, not progress
+    s = release.deploy_state(tmp_path)
+    assert s["state"] == "queued" and not s["active"] and "No supervisor" in s["message"]
+    (tmp_path / "deploy" / "request.json").unlink()
+    now = time.time()
+    release.write_status(tmp_path, {"state": "failed", "action": "restart", "sha": "abc", "message": "m",
+                                    "updated": now, "heartbeat": now})
+    s = release.deploy_state(tmp_path)
+    assert s["online"] and s["state"] == "failed" and s["recent"] and not s["active"] and s["action"] == "restart"
+    assert not release.deploy_state(tmp_path, now=now + 60)["online"]            # heartbeat went stale
+    assert not release.deploy_state(tmp_path, now=now + 3600)["recent"]          # the outcome ages out
+    release.request_deploy(tmp_path, "d" * 40)
+    s = release.deploy_state(tmp_path)
+    assert s["state"] == "queued" and s["active"] and s["sha"] == "d" * 12 and s["action"] == "deploy"
+    release.write_status(tmp_path, {"state": "building", "sha": "abc", "updated": now, "heartbeat": now - 60})
+    (tmp_path / "deploy" / "request.json").unlink()
+    assert not release.deploy_state(tmp_path)["active"]                  # a dead supervisor is not building anything
+
+
+@pytest.mark.parametrize("junk", ["", "not json", "[1, 2]", '"x"', '{"heartbeat": "soon", "updated": []}'])
+def test_garbage_files_are_tolerated(tmp_path, junk):
+    d = tmp_path / "deploy"
+    d.mkdir()
+    (d / "status.json").write_text(junk)
+    (d / "request.json").write_text(junk)
+    s = release.deploy_state(tmp_path)
+    assert s["online"] is False and isinstance(s["state"], str)
+
+
+# ---------------------------------------------------------------- the supervisor
+@pytest.fixture
+def sup(tmp_path, monkeypatch):
+    cfg = from_dict({"server": {"data_dir": str(tmp_path / "d")},
+                     "targets": {"factory": {"code_repo": "c", "issues_repo": "i"}}}, base_dir=tmp_path)
+    s = Supervisor(cfg, "factory.toml")
+    for name in ("old111", "new222"):
+        (tmp_path / "releases" / name).mkdir(parents=True)
+    s._point_current(tmp_path / "releases" / "old111")
+    s.log, s.healthy_result, s.built = [], True, tmp_path / "releases" / "new222"
+    s.history = []
+    monkeypatch.setattr(s, "_start", lambda: s.log.append("start"))
+    monkeypatch.setattr(s, "_stop", lambda: s.log.append("stop"))
+    monkeypatch.setattr(s, "healthy", lambda: s.healthy_result)
+    monkeypatch.setattr(supervisor, "git", lambda *a, **k: "")
+    monkeypatch.setattr(supervisor, "build_release", lambda *a, **k: s.built)
+    real = supervisor.write_status
+    monkeypatch.setattr(supervisor, "write_status", lambda d, st: (s.history.append(st["state"]), real(d, st)))
+    return s
+
+
+def status_of(s):
+    return release.read_status(s.cfg.data_dir)
+
+
+def test_successful_deploy_reports_each_step(sup):
+    assert sup.deploy("n" * 40)
+    assert sup.history == ["building", "restarting", "healthy"]
+    assert sup.current.resolve().name == "new222" and sup.log == ["stop", "start"]
+    st = status_of(sup)
+    assert st["state"] == "healthy" and st["sha"] == "n" * 12 and st["heartbeat"] > 0 and st["action"] == "deploy"
+
+
+def test_failed_build_keeps_the_release_and_does_not_leak_output(sup, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("release build failed:\nAPI_TOKEN=hunter2")
+    monkeypatch.setattr(supervisor, "build_release", boom)
+    assert not sup.deploy("n" * 40)
+    st = status_of(sup)
+    assert st["state"] == "failed" and "hunter2" not in json.dumps(st)
+    assert sup.current.resolve().name == "old111" and sup.log == []      # the running server was never touched
+
+
+def test_unhealthy_release_is_rolled_back(sup):
+    sup.healthy_result = False
+    assert not sup.deploy("n" * 40)
+    assert sup.history[-1] == "rolled_back" and "previous release was restored" in status_of(sup)["message"]
+    assert sup.current.resolve().name == "old111" and sup.log == ["stop", "start", "stop", "start"]
+
+
+def test_restart(sup):
+    assert sup.restart()
+    assert sup.log == ["stop", "start"] and sup.current.resolve().name == "old111"
+    assert status_of(sup)["state"] == "healthy" and status_of(sup)["sha"] == "old111"
+    assert status_of(sup)["action"] == "restart"
+    sup.healthy_result = False
+    assert not sup.restart()
+    assert status_of(sup)["state"] == "failed"
+
+
+def test_handle_request_dispatches_by_action(sup, monkeypatch):
+    calls = []
+    monkeypatch.setattr(sup, "deploy", lambda sha: calls.append(("deploy", sha)))
+    monkeypatch.setattr(sup, "restart", lambda: calls.append(("restart",)))
+    d = sup.request.parent
+    d.mkdir(parents=True, exist_ok=True)
+    for body in ('{"action": "restart", "sha": "x"}', '{"action": "deploy", "sha": "abc"}',
+                 '{"sha": "legacy"}',                                   # a request in the old format is a deploy
+                 "garbage", '{"action": "restart"}', '{"action": "explode", "sha": "x"}', "[]"):
+        sup.request.write_text(body)
+        sup.handle_request()                                            # never raises
+        assert not sup.request.exists() and not (d / "request.taken").exists()
+    assert calls == [("restart",), ("deploy", "abc"), ("deploy", "legacy")]
+    sup.handle_request()                                                # nothing pending: a no-op
+
+
+def test_status_is_queued_before_the_request_is_claimed(sup, monkeypatch):
+    seen = []
+
+    def deploy(sha):  # by the time the work starts, the request file is gone and the status covers it
+        seen.append((sup.request.exists(), status_of(sup)["state"], status_of(sup)["action"]))
+    monkeypatch.setattr(sup, "deploy", deploy)
+    sup.request.parent.mkdir(parents=True, exist_ok=True)
+    sup.request.write_text('{"action": "deploy", "sha": "abc"}')
+    sup.handle_request()
+    assert sup.history[0] == "queued" and seen == [(False, "queued", "deploy")]
+    assert release.deploy_state(sup.cfg.data_dir)["active"]
+
+
+def test_a_request_arriving_during_a_deploy_is_kept(sup, monkeypatch):
+    sup.request.parent.mkdir(parents=True, exist_ok=True)
+    sup.request.write_text('{"action": "deploy", "sha": "first"}')
+    monkeypatch.setattr(sup, "deploy", lambda sha: release.request_deploy(sup.cfg.data_dir, "second"))
+    sup.handle_request()
+    assert json.loads(sup.request.read_text())["sha"] == "second"
+
+
+# ---------------------------------------------------------------- the web UI
+def test_status_endpoint(client):
+    assert client.get("/deploy/status").status_code == 303                # sign in first
+    login(client)
+    s = client.get("/deploy/status").json()
+    assert s["online"] is False and s["release"] == client.fx.release and s["state"] == "idle"
+    write_status(client, state="building", sha="abc")
+    s = client.get("/deploy/status").json()
+    assert s["online"] and s["active"] and s["state"] == "building"
+    assert client.get("/deploy/status").headers["cache-control"] == "no-store"
+
+
+def test_restart_needs_a_supervisor(client):
+    login(client)
+    assert "disabled" in client.get("/controls").text and "offline" in client.get("/controls").text
+    csrf = token(client.get("/controls").text)
+    r = client.post("/controls/restart", data={"csrf": csrf})
+    assert r.status_code == 303 and "err=No%20supervisor" in r.headers["location"]
+    assert release.read_request(client.fx.cfg.data_dir) is None
+
+
+def test_restart_button_asks_the_supervisor(client):
+    login(client)
+    write_status(client)
+    page = client.get("/controls").text
+    assert "online" in page and "Restart the factory" in page and "disabled" not in page.split("Restart the factory")[0][-200:]
+    csrf = token(page)
+    r = client.post("/controls/restart", data={"csrf": csrf})
+    assert r.status_code == 303 and "msg=" in r.headers["location"]
+    req = release.read_request(client.fx.cfg.data_dir)
+    assert req["action"] == "restart" and req["sha"] == client.fx.release and req["by"] == "human:admin"
+    assert "restart_requested" in client.get("/audit").text
+    r = client.post("/controls/restart", data={"csrf": csrf})            # already pending
+    assert "already%20in%20progress" in r.headers["location"]
+    assert client.get("/controls").text.count("disabled") >= 1
+
+
+def test_restart_needs_csrf(client):
+    login(client)
+    write_status(client)
+    assert client.post("/controls/restart", data={"csrf": "nope"}).status_code == 403
+    assert release.read_request(client.fx.cfg.data_dir) is None
+
+
+def test_controls_warns_about_interrupted_work(client):
+    login(client)
+    write_status(client)
+    store = client.fx.stores["project"]
+    from factory.core.models import Status, ORCHESTRATOR
+    i = store.create(title="T", body="b", actor="human:admin", status=Status.ACCEPTED)
+    store.transition(i.id, Status.IN_PROGRESS, actor=ORCHESTRATOR)
+    page = client.get("/controls").text
+    assert "1 run(s) in progress will be interrupted" in page and "marked blocked" in page and "retried" not in page
+
+
+def test_banner_only_for_signed_in_users(client):
+    assert "deploy-banner" not in client.get("/login").text
+    login(client)
+    page = client.get("/").text
+    assert 'id="deploy-banner"' in page and '<script src="/static/deploy.js"' in page
+    js = client.get("/static/deploy.js").text
+    assert "/deploy/status" in js and "Restart requested" in js
+
+
+def merge_as_factory(client, monkeypatch):
+    login(client)
+    client.fx.cfg.targets["project"].is_factory = True
+    client.fx.stores["project"].create(title="T", body="b", actor="human:admin")
+    monkeypatch.setattr(views, "merge_issue", lambda *a, **k: "a" * 40)
+    csrf = token(client.get("/").text)
+    return client.post("/issues/project/0001/merge", data={"csrf": csrf, "sha": "x"})
+
+
+def test_factory_merge_says_it_is_redeploying(client, monkeypatch):
+    write_status(client)
+    r = merge_as_factory(client, monkeypatch)
+    assert r.status_code == 303 and "msg=Merged" in r.headers["location"] and "redeploying" in r.headers["location"]
+    assert "deploy_requested" in client.get("/audit").text
+
+
+def test_factory_merge_warns_when_no_supervisor_is_running(client, monkeypatch):
+    r = merge_as_factory(client, monkeypatch)
+    assert "err=Merged" in r.headers["location"] and "No%20supervisor" in r.headers["location"]
+
+
+def test_project_merge_does_not_mention_deploys(client, monkeypatch):
+    login(client)
+    client.fx.stores["project"].create(title="T", body="b", actor="human:admin")
+    monkeypatch.setattr(views, "merge_issue", lambda *a, **k: "a" * 40)
+    r = client.post("/issues/project/0001/merge", data={"csrf": token(client.get("/").text), "sha": "x"})
+    assert "msg=Merged" in r.headers["location"] and "redeploy" not in r.headers["location"]
+
+
+def test_a_request_that_turns_unreadable_does_not_stay_queued(sup, monkeypatch):
+    sup.request.parent.mkdir(parents=True, exist_ok=True)
+    sup.request.write_text("garbage")                                   # replaced between the early read and the claim
+    monkeypatch.setattr(supervisor, "read_request", lambda d: {"action": "deploy", "sha": "abc"})
+    monkeypatch.setattr(sup, "deploy", lambda sha: pytest.fail("must not deploy"))
+    sup.handle_request()
+    assert sup.history == ["queued", "idle"] and not release.deploy_state(sup.cfg.data_dir)["active"]

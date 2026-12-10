@@ -12,7 +12,7 @@
 {% block body %}
 <div class="login-wrap"><div class="card login-card">
 <div class="brand-mark">⚙</div>
-<h1>Software Factory</h1><p class="sub">Sign in to review and steer your agents.</p>
+<h1>{{ factory_title }}</h1><p class="sub">Sign in to review and steer your agents.</p>
 {% if error %}<div class="flash bad">{{ error }}</div>{% endif %}
 <form method="post" action="/login"><input type="hidden" name="csrf" value="{{ pre_csrf }}">
 <label class="field">Username<input name="username" autocomplete="username" autofocus required></label>

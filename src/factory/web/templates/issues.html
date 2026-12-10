@@ -18,7 +18,7 @@
 <div class="page-head"><div><h1>Issues</h1><div class="sub"><span class="count">{{ issues|length }} shown</span></div></div></div>
 
 <form method="get" class="card filterbar">
- <select name="target" aria-label="Target" onchange="this.form.submit()"><option value="">All targets</option>{% for t in targets %}<option value="{{ t }}" {{ 'selected' if f.target==t }}>{{ t }}</option>{% endfor %}</select>
+ <select name="target" aria-label="Target" onchange="this.form.submit()"><option value="">All targets</option>{% for t in targets %}<option value="{{ t }}" {{ 'selected' if f.target==t }}>{{ target_label(t) }}</option>{% endfor %}</select>
  <select name="status" aria-label="Status" onchange="this.form.submit()"><option value="">Any status</option>{% for s in statuses %}<option value="{{ s }}" {{ 'selected' if f.status==s }}>{{ s|status_label }}</option>{% endfor %}</select>
  <select name="origin" aria-label="Origin" onchange="this.form.submit()"><option value="">Any origin</option><option value="human" {{ 'selected' if f.origin=='human' }}>Human</option><option value="agent" {{ 'selected' if f.origin=='agent' }}>Agent</option></select>
  <input name="q" value="{{ f.q }}" placeholder="Search title or description" aria-label="Search"><input type="hidden" name="sort" value="{{ sort }}"><input type="hidden" name="dir" value="{{ dir }}">
@@ -30,7 +30,7 @@
 {% for i in issues %}<tr>
 <td class="t"><a href="/issues/{{ i.target }}/{{ i.id }}">{{ i.title }}</a></td>
 <td>{{ status(i.status) }}</td>
-<td><a class="tgt" href="/issues/{{ i.target }}/{{ i.id }}">{{ i.target }} #{{ i.id }}</a></td>
+<td><a class="tgt" href="/issues/{{ i.target }}/{{ i.id }}">{{ target_label(i.target) }} #{{ i.id }}</a></td>
 <td><span class="lbl">{% if i.is_agent_origin %}Agent: {{ i.origin|actor_label }}{% else %}Human{% endif %}</span></td>
 <td class="mut nowrap" title="{{ i.created }}">{{ i.created|ago }}</td>
 <td class="num">{{ costs[(i.target, i.id)]|money }}</td></tr>

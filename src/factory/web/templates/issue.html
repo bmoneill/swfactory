@@ -1,5 +1,5 @@
 {% extends "base.html" %}{% from "_ui.html" import pill, status, avatar %}
-{% block title %}{{ issue.title }} · Software Factory{% endblock %}
+{% block title %}{{ issue.title }} · {{ factory_title }}{% endblock %}
 {% block head %}<style>
 .sub-item{display:inline-flex;align-items:center;gap:.4rem}
 .chip{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle}
@@ -40,26 +40,26 @@
 {% block body %}
 {% set base = '/issues/' ~ issue.target ~ '/' ~ issue.id %}
 <div class="page-head"><div>
-  <div class="crumbs"><a href="/issues">Issues</a> / <a href="/issues?target={{ issue.target }}">{{ issue.target }}</a> / #{{ issue.id }}</div>
+  <div class="crumbs"><a href="/issues">Issues</a> / <a href="/issues?target={{ issue.target }}">{{ target_label(issue.target) }}</a> / #{{ issue.id }}</div>
   <h1>{{ issue.title }}</h1>
   <div class="sub live-sub" id="issue-header" data-live-src="{{ base }}/live/header" data-live-every="4000">{% include "_issue_header.html" %}</div>
 </div></div>
 {% if msg %}<div class="flash ok">{{ msg }}</div>{% endif %}{% if err %}<div class="flash bad">{{ err }}</div>{% endif %}
 
-{% if issue.status.value == 'proposed' %}<div class="card action t-violet"><h3>{{ pill('Needs a decision', 'violet') }} Is this issue worth fixing?</h3>
+{% if issue.status.value == 'proposed' and 'issues.triage' in session.perms %}<div class="card action t-violet"><h3>{{ pill('Needs a decision', 'violet') }} Is this issue worth fixing?</h3>
 <div class="two">
 <form class="sub" method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/accept"><input type="hidden" name="csrf" value="{{ csrf }}">
 <input name="reason" placeholder="optional note"> <button class="success">Accept</button></form>
 <form class="sub" method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/reject"><input type="hidden" name="csrf" value="{{ csrf }}">
 <input name="reason" placeholder="reason (required)" required> <button class="danger">Reject</button></form></div></div>{% endif %}
-{% if issue.status.value == 'needs_info' %}<div class="card action t-orange"><h3>{{ pill('Needs info', 'orange') }} The agent is waiting for an answer</h3>
+{% if issue.status.value == 'needs_info' and 'issues.triage' in session.perms %}<div class="card action t-orange"><h3>{{ pill('Needs info', 'orange') }} The agent is waiting for an answer</h3>
 {% if question %}<div class="question"><span class="mut sm">{{ question.author|actor_label }} asked</span><div>{{ question.body|summarize(240) }}</div>
 {% if question.body|trim != question.body|summarize(240) %}<details class="raw"><summary>Show full text</summary><div class="raw-body"><pre>{{ question.body }}</pre></div></details>{% endif %}</div>{% endif %}
 <form method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/answer"><input type="hidden" name="csrf" value="{{ csrf }}">
 <textarea name="answer" required placeholder="Your answer"></textarea><button class="primary">Answer and re-queue</button></form></div>{% endif %}
 {% if issue.status.value == 'in_review' %}<div class="card action t-indigo"><h3>{{ pill('Ready for review', 'indigo') }} The change is ready for your decision</h3>
 <div class="actions"><a class="btn primary" href="/issues/{{ issue.target }}/{{ issue.id }}/review">Review the change</a></div></div>{% endif %}
-{% if issue.status.value == 'blocked' %}<div class="card action t-red"><h3>{{ pill('Blocked', 'red') }} This issue needs a human</h3>
+{% if issue.status.value == 'blocked' and 'issues.triage' in session.perms %}<div class="card action t-red"><h3>{{ pill('Blocked', 'red') }} This issue needs a human</h3>
 <div class="two"><form class="sub" method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/retry"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary">Re-queue</button></form>
 <form class="sub" method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/reject"><input type="hidden" name="csrf" value="{{ csrf }}"><input name="reason" placeholder="reason" required> <button class="danger">Reject</button></form></div></div>{% endif %}
 

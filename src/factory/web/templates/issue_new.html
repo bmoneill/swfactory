@@ -13,13 +13,13 @@
 <div class="narrow">
 <div class="page-head"><div><h1>New issue</h1><div class="sub">Describe a problem or a change. Agents work on it once it is accepted.</div></div></div>
 <form method="post" class="card"><input type="hidden" name="csrf" value="{{ csrf }}">
-<label class="field">Target<select name="target">{% for t in targets %}<option value="{{ t }}">{{ t }}</option>{% endfor %}</select></label>
+<label class="field">Target<select name="target">{% for t in targets %}<option value="{{ t }}">{{ target_label(t) }}</option>{% endfor %}</select></label>
 <label class="field">Title<input name="title" placeholder="A short summary" required maxlength="200"></label>
 <label class="field">Description<textarea name="body" placeholder="Describe the problem or change"></textarea>
  <span class="hint">What is wrong or missing, and what a good fix looks like.</span></label>
 <label class="field">Labels<input name="labels" placeholder="bug, perf, docs"><span class="hint">Optional. Separate with commas.</span></label>
-<label class="accept-box"><input type="checkbox" name="accept" value="1"><span><b>Create and accept (this is my validity decision)</b>
- <span class="mut sm">Leave unchecked to file it as Proposed so you can accept or reject it later. Checked, agents start on it straight away.</span></span></label>
+{% if 'issues.triage' in session.perms %}<label class="accept-box"><input type="checkbox" name="accept" value="1"><span><b>Create and accept (this is my validity decision)</b>
+ <span class="mut sm">Leave unchecked to file it as Proposed so you can accept or reject it later. Checked, agents start on it straight away.</span></span></label>{% endif %}
 <div class="actions" style="margin-top:1.1rem"><button class="primary">Create issue</button><a class="btn ghost" href="/issues">Cancel</a></div></form>
 </div>
 {% endblock %}

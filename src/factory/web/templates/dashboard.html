@@ -36,7 +36,7 @@ a.stat:hover{text-decoration:none;transform:translateY(-1px);box-shadow:var(--sh
 
 {% if active_runs %}
 <div class="section"><h2>Working right now</h2></div>
-<div class="card flush"><div class="strip">{% for r in active_runs %}<a class="run-chip" href="/runs/{{ r.id }}">{{ role(r.role) }} <span class="tgt">{{ r.target }} #{{ r.issue_id }}</span>{{ running() }}</a>{% endfor %}</div></div>
+<div class="card flush"><div class="strip">{% for r in active_runs %}<a class="run-chip" href="/runs/{{ r.id }}">{{ role(r.role) }} <span class="tgt">{{ target_label(r.target) }} #{{ r.issue_id }}</span>{{ running() }}</a>{% endfor %}</div></div>
 {% endif %}
 
 <div class="section" id="attention"><h2>Needs your attention</h2>{% if attention %}<span class="badge-n t-orange">{{ attention|length }}</span>{% endif %}</div>
@@ -45,7 +45,7 @@ a.stat:hover{text-decoration:none;transform:translateY(-1px);box-shadow:var(--sh
 {% for i in attention %}{% set a = attention_map[i.status] %}
 <li class="item"><div class="main">
  <div class="ttl"><a href="/issues/{{ i.target }}/{{ i.id }}">{{ i.title }}</a></div>
- <div class="meta">{{ status(i.status) }}<span class="tgt">{{ i.target }} #{{ i.id }}</span><span>{{ origin_label(i) }}</span><span>{{ i.created|ago }}</span></div></div>
+ <div class="meta">{{ status(i.status) }}<span class="tgt">{{ target_label(i.target) }} #{{ i.id }}</span><span>{{ origin_label(i) }}</span><span>{{ i.created|ago }}</span></div></div>
  <div class="side"><a class="btn sm{{ ' primary' if i.status.value == 'in_review' }}" href="/issues/{{ i.target }}/{{ i.id }}{{ a[1] }}">{{ a[0] }} →</a></div></li>
 {% endfor %}</ul>
 {% else %}{{ empty("All clear. Nothing needs your attention right now.") }}{% endif %}
@@ -57,7 +57,7 @@ a.stat:hover{text-decoration:none;transform:translateY(-1px);box-shadow:var(--sh
 {% for i in recent %}
 <li class="item"><div class="main">
  <div class="ttl"><a href="/issues/{{ i.target }}/{{ i.id }}">{{ i.title }}</a></div>
- <div class="meta">{{ status(i.status) }}<span class="tgt">{{ i.target }} #{{ i.id }}</span><span>{{ origin_label(i) }}</span><span>{{ i.created|ago }}</span></div></div>
+ <div class="meta">{{ status(i.status) }}<span class="tgt">{{ target_label(i.target) }} #{{ i.id }}</span><span>{{ origin_label(i) }}</span><span>{{ i.created|ago }}</span></div></div>
  <div class="side"><span class="cost" title="Total cost so far">{{ costs[(i.target, i.id)]|money }}</span></div></li>
 {% endfor %}</ul>
 {% else %}<div class="empty">No issues yet. <a href="/issues/new">Create the first one</a>.</div>{% endif %}

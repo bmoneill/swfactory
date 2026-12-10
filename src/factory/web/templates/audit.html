@@ -1,0 +1,4 @@
+{% extends "base.html" %}{% block body %}
+<h1>Audit log</h1><p class="mut">The 200 most recent security events. Passwords and codes are never recorded.</p>
+<table><tr><th>Time (UTC)</th><th>Actor</th><th>Action</th><th>Subject</th><th>Detail</th></tr>
+{% for r in rows %}<tr><td class="mut">{{ r.ts }}</td><td>{{ r.actor }}</td><td>{{ r.action }}</td><td>{{ r.subject }}</td><td class="mut">{{ r.detail }}</td></tr>{% else %}<tr><td colspan="5" class="mut">Nothing yet.</td></tr>{% endfor %}</table>{% endblock %}

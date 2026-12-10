@@ -35,14 +35,14 @@
   <span>From {% if i.run_id %}{{ role(i.role) }} <a href="/runs/{{ i.run_id }}">view run</a>{% else %}{{ (i.role or 'unknown')|actor_label }}{% endif %}</span>
   {% if i.issue_ref %}<span>→ Issue <a class="tgt" href="/issues/{{ i.issue_ref }}">{{ i.issue_ref.replace('/', ' #') }}</a></span>{% endif %}
  </div></div>
- <div class="side">{% if i.status != 'dismissed' %}<form method="post" action="/feedback/{{ i.id }}/dismiss" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="sm ghost" title="Dismiss this feedback">Dismiss</button></form>{% endif %}</div></li>
+ <div class="side">{% if i.status != 'dismissed' and 'feedback.manage' in session.perms %}<form method="post" action="/feedback/{{ i.id }}/dismiss" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="sm ghost" title="Dismiss this feedback">Dismiss</button></form>{% endif %}</div></li>
 {% endfor %}</ul>
 {% else %}{{ empty("No feedback matches. Agents leave notes here when their tools or prompts get in the way.") }}{% endif %}
 </div>
 
-<div class="section"><h2>Add feedback</h2></div>
+{% if 'feedback.manage' in session.perms %}<div class="section"><h2>Add feedback</h2></div>
 <form method="post" action="/feedback/add" class="card narrow-form"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label class="field">Category<select name="category">{% for c in categories %}<option value="{{ c }}">{{ c|category_label }}</option>{% endfor %}</select></label>
 <label class="field">What did you notice?<textarea name="text" required placeholder="Something about the tools, prompts or process that Retro should know"></textarea></label>
-<button class="primary">Add feedback</button></form>
+<button class="primary">Add feedback</button></form>{% endif %}
 {% endblock %}

@@ -1,0 +1,17 @@
+{% extends "base.html" %}{% block body %}
+<h1>Users</h1>
+{% if msg %}<div class="flash ok">{{ msg }}</div>{% endif %}{% if err %}<div class="flash bad">{{ err }}</div>{% endif %}
+<table><tr><th>User</th><th>Email</th><th>Role</th><th>Status</th><th>Last sign-in</th></tr>
+{% for u in users %}<tr><td><a href="/users/{{ u.username }}">{{ u.username }}</a></td><td>{{ u.email or '—' }}</td><td>{{ u.role }}</td>
+<td>{% if u.disabled %}<span class="pill t-red">disabled</span>{% elif u.must_change %}<span class="pill t-amber">{{ 'invite not delivered' if u.invite_state == 'failed' else 'must set password' }}</span>{% else %}<span class="pill t-green">active</span>{% endif %}</td>
+<td class="mut">{{ u.last_login or 'never' }}</td></tr>{% endfor %}</table>
+<h2>Invite a user</h2>
+{% if not mail_ready %}<div class="flash warn">New users are invited by email. Configure <code>[email]</code> and <code>server.public_url</code> in factory.toml first.</div>{% endif %}
+<form method="post" action="/users/new" class="card"><input type="hidden" name="csrf" value="{{ csrf }}">
+<p><label>Username<br><input name="username" pattern="[a-z0-9][a-z0-9._-]{0,31}" required></label></p>
+<p><label>Email<br><input type="email" name="email" required></label></p>
+<p><label>Role <select name="role">{% for r in roles %}<option {{ 'selected' if r == 'viewer' }}>{{ r }}</option>{% endfor %}<option>custom</option></select></label></p>
+<p class="mut">For <em>custom</em>, tick the permissions:</p>
+{% for p in perms %}<div><label><input type="checkbox" name="perm_{{ p }}" value="1"> {{ perm_labels[p] }}</label></div>{% endfor %}
+<p>A secure temporary password is generated and emailed to the user with a sign-in link. You never see it.</p>
+<button class="primary" {{ 'disabled' if not mail_ready }}>Create and email invite</button></form>{% endblock %}

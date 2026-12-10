@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ rv.role|role_label }} run · Software Factory{% endblock %}
+{% block title %}{{ rv.role|role_label }} run · {{ factory_title }}{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/runs.css">{% endblock %}
 {% block body %}
 <div id="run-live"{% if rv.active %} data-live-src="/runs/{{ rv.id }}/live" data-live-every="3000"{% endif %}>{% include "_run_live.html" %}</div>

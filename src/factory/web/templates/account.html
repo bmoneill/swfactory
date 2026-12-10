@@ -1,0 +1,12 @@
+{% extends "base.html" %}{% block body %}
+<h1>Your account</h1>
+{% if msg %}<div class="flash ok">{{ msg }}</div>{% endif %}{% if err %}<div class="flash bad">{{ err }}</div>{% endif %}
+{% if session.must_change %}<div class="flash warn"><strong>Choose your own password to continue.</strong> You are signed in with a temporary password; nothing else is available until you change it.</div>{% endif %}
+<div class="card"><strong>{{ user.username }}</strong> <span class="mut">· {{ user.email or 'no email address' }} · role {{ user.role }}</span>
+<ul>{% for p in user.perms|sort %}<li>{{ perm_labels[p] }}</li>{% else %}<li class="mut">View only</li>{% endfor %}</ul></div>
+<h2>Change password</h2>
+<form method="post" action="/account/password" class="card"><input type="hidden" name="csrf" value="{{ csrf }}">
+<p><label>Current password<br><input type="password" name="current" autocomplete="current-password" required></label></p>
+<p><label>New password (at least {{ min_len }} characters)<br><input type="password" name="new" autocomplete="new-password" minlength="{{ min_len }}" required></label></p>
+<p><label>New password again<br><input type="password" name="confirm" autocomplete="new-password" minlength="{{ min_len }}" required></label></p>
+<button class="primary">Change password</button> <span class="mut">Your other sessions will be signed out.</span></form>{% endblock %}

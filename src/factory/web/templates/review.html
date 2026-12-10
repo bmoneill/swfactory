@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_ui.html" import pill, status, role, outcome, empty %}
-{% block title %}Review #{{ issue.id }} · Software Factory{% endblock %}
+{% block title %}Review #{{ issue.id }} · {{ factory_title }}{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/review.css">{% endblock %}
 
 {#- diff text is only ever emitted through {{ }} so autoescaping applies; never |safe -#}
@@ -14,7 +14,7 @@
 {% block body %}
 {% set tests_ok = impl and impl.outcome == 'tests_passed' %}
 {% set tests_bad = impl and impl.outcome == 'tests_failed' %}
-<div class="crumbs"><a href="/issues">Issues</a> / <a href="/issues/{{ issue.target }}/{{ issue.id }}">{{ issue.target }} #{{ issue.id }}</a> / Review</div>
+<div class="crumbs"><a href="/issues">Issues</a> / <a href="/issues/{{ issue.target }}/{{ issue.id }}">{{ target_label(issue.target) }} #{{ issue.id }}</a> / Review</div>
 <div class="page-head">
   <div>
     <h1>{{ issue.title }}</h1>
@@ -143,7 +143,7 @@
 <div class="section"><h2>Is this change safe to merge?</h2></div>
 <div class="card decision" id="decision">
   <p class="mut">You decide. {{ dstats.files }} {{ 'file' if dstats.files == 1 else 'files' }}, +{{ dstats.additions }} &minus;{{ dstats.deletions }}{% if tests_ok %}, tests passed{% elif tests_bad %}, <strong class="bad">tests failed</strong>{% endif %}{% if hits %}, <strong class="warn">protected paths touched</strong>{% endif %}{% if stale %}, <strong class="bad">branch moved</strong>{% endif %}.</p>
-  <div class="grid cols-3 dec-grid">
+  {% if 'review.merge' in session.perms %}<div class="grid cols-3 dec-grid">
     <form method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/merge" class="dec ok-box"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="sha" value="{{ head }}">
       <h3>Approve</h3><p class="mut sm">Merges exactly this commit into main. Blocked if the branch changes underneath you.</p>
       <button class="success" {{ 'disabled' if stale }}>Approve &amp; merge {{ head[:8] }}</button></form>
@@ -151,7 +151,7 @@
       <h3>Request changes</h3><textarea name="reason" placeholder="What should change? (required)" required></textarea><button class="primary">Request changes</button></form>
     <form method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/reject-review" class="dec"><input type="hidden" name="csrf" value="{{ csrf }}">
       <h3>Reject</h3><textarea name="reason" placeholder="Reason (required)" required></textarea><button class="danger">Reject</button></form>
-  </div>
+  </div>{% else %}<p class="mut">You do not have permission to merge or reject changes.</p>{% endif %}
 </div>
 {% endblock %}
 {% block scripts %}<script src="/static/review.js" defer></script>{% endblock %}

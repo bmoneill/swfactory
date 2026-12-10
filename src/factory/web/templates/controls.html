@@ -29,23 +29,33 @@
 .hint{display:block;font-weight:400;font-size:12.5px;color:var(--mut);margin-top:.25rem}
 </style>{% endblock %}
 {% block body %}
-<div class="page-head"><div><h1>Controls</h1><div class="sub">Pause the factory and set spending limits.</div></div>
+<div class="page-head"><div><h1>Controls</h1><div class="sub">Pause or restart the factory and set spending limits.</div></div>
 <div class="chips"><span class="chip">Release <code>{{ release }}</code></span><span class="chip">Cost today <b>{{ cost_today|money }}</b></span></div></div>
-{% if err %}<div class="flash bad">{{ err }}</div>{% endif %}
+{% if err %}<div class="flash bad">{{ err }}</div>{% endif %}{% if msg %}<div class="flash ok">{{ msg }}</div>{% endif %}
 
 <div class="card ctl-status {{ 't-amber' if paused else 't-green' }}">
  <div class="big"><span class="dot"></span><div><h2>{{ 'Paused' if paused else 'Running' }}</h2>
  <p>{% if paused %}Agents will not start new work. Runs already going will finish.{% else %}Agents pick up accepted issues as they arrive.{% endif %}</p></div></div>
- <form method="post" action="/controls/pause" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="paused" value="{{ '0' if paused else '1' }}"><button class="{{ 'success' if paused else 'danger' }}">{{ '▶ Resume' if paused else '⏸ Pause (kill switch)' }}</button></form>
+ {% if 'controls.manage' in session.perms %}<form method="post" action="/controls/pause" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="paused" value="{{ '0' if paused else '1' }}"><button class="{{ 'success' if paused else 'danger' }}">{{ '▶ Resume' if paused else '⏸ Pause (kill switch)' }}</button></form>{% endif %}
+</div>
+
+<div class="section"><h2>Deploys</h2></div>
+<div class="card">
+ <p>Supervisor: <strong class="{{ 'ok' if deploy.online else 'bad' }}">{{ 'online' if deploy.online else 'offline' }}</strong>
+ {% if deploy.state != 'idle' and deploy.sha %}<span class="mut"> · last: {{ deploy.state.replace('_', ' ') }} {{ deploy.sha }}{% if deploy.message %}, {{ deploy.message }}{% endif %}</span>{% endif %}</p>
+ {% if not deploy.online %}<p class="mut">No supervisor has reported status. Factory merges deploy through the supervisor (<code>factory supervise</code>); with none running, nothing is deployed or restarted from here. A supervisor started before deploy status existed still deploys merges, but reports nothing and cannot restart until it is restarted by hand.</p>{% endif %}
+ {% if 'deploy.restart' in session.perms %}<form method="post" action="/controls/restart" class="inline" onsubmit="return confirm('Restart the factory?{% if in_progress %} {{ in_progress }} run(s) in progress will be interrupted; their issues are marked blocked and need re-accepting.{% endif %} The page reloads when it is back.')"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger" {{ 'disabled' if not deploy.online or deploy.active }}>Restart the factory</button></form>
+ <p class="mut sm">Restarts the running release, for example to pick up changes to factory.toml.{% if in_progress %} {{ in_progress }} issue(s) are being worked on now; a restart marks them blocked and they need re-accepting.{% endif %}</p>{% endif %}
 </div>
 
 <div class="section"><h2>Budgets</h2></div>
-<form method="post" action="/controls/budget" class="card"><input type="hidden" name="csrf" value="{{ csrf }}">
+{% set editable = 'controls.manage' in session.perms %}
+{% if editable %}<form method="post" action="/controls/budget" class="card"><input type="hidden" name="csrf" value="{{ csrf }}">{% else %}<div class="card">{% endif %}
 <div class="budgets">
 {% for n, v in limits.items() %}{% set h = hints.get(n, ('', '')) %}
 <label class="field">{{ n|humanize }}
- <span class="inp">{% if h[0] == '$' %}<span class="u">$</span>{% endif %}<input name="{{ n }}" value="{{ v }}" inputmode="decimal">{% if h[0] and h[0] != '$' %}<span class="u after">{{ h[0] }}</span>{% endif %}</span>
+ <span class="inp">{% if h[0] == '$' %}<span class="u">$</span>{% endif %}<input name="{{ n }}" value="{{ v }}" inputmode="decimal"{{ ' readonly' if not editable }}>{% if h[0] and h[0] != '$' %}<span class="u after">{{ h[0] }}</span>{% endif %}</span>
  {% if h[1] %}<span class="hint">{{ h[1] }}</span>{% endif %}</label>
 {% endfor %}</div>
-<div class="actions"><button class="primary">Save budgets</button><span class="mut sm">Invalid values are rejected and nothing is saved.</span></div></form>
+{% if editable %}<div class="actions"><button class="primary">Save budgets</button><span class="mut sm">Invalid values are rejected and nothing is saved.</span></div></form>{% else %}</div>{% endif %}
 {% endblock %}

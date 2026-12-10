@@ -5,7 +5,7 @@
   <div class="r-main">
     <a class="r-head" href="/runs/{{ r.id }}">{{ r.headline }}</a>
     <div class="r-meta">
-      {% if r.issue_id %}<a class="issue" href="/issues/{{ r.target }}/{{ r.issue_id }}">{{ r.target }} #{{ r.issue_id }}{% if r.issue_title %} · {{ r.issue_title|truncate(60) }}{% endif %}</a>{% endif %}
+      {% if r.issue_id %}<a class="issue" href="/issues/{{ r.target }}/{{ r.issue_id }}">{{ target_label(r.target) }} #{{ r.issue_id }}{% if r.issue_title %} · {{ r.issue_title|truncate(60) }}{% endif %}</a>{% endif %}
       <span title="{{ r.started }}">{{ r.started|ago }}</span>
       <span class="num">{{ r.duration }}</span>
       <span class="num">{{ r.tokens_total }} tokens</span>

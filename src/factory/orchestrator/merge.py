@@ -26,7 +26,7 @@ def merge_issue(fx, target: str, issue_id: str, reviewed_sha: str, actor: str) -
         raise MergeError(reason) from e
     if fx.cfg.targets[target].is_factory:
         from ..deploy.release import request_deploy
-        request_deploy(fx.cfg.data_dir, sha)
+        request_deploy(fx.cfg.data_dir, sha, by=actor)
     return sha
 
 

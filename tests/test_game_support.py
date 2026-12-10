@@ -212,6 +212,7 @@ def game(tmp_path):
     def make(build_cmd, **target):
         cfg = from_dict({
             "server": {"data_dir": str(tmp_path / f"d{abs(hash(build_cmd))}"), "admin_password_hash": hash_password("pw")},
+            "auth": {"two_factor": "off"},
             "models": {r: f"fake:smoke-{r}" for r in ("triage", "implement", "review", "retro")},
             "sandbox": {"kind": "local"}, "orchestrator": {"max_attempts": 1, "max_steps": 20},
             "targets": {"project": {
