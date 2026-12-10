@@ -391,10 +391,9 @@ async def restart(request: Request, session=Depends(require_perm("deploy.restart
     fx = request.app.state.fx
     d = deploy_state(fx.cfg.data_dir)
     if not d["online"]:
-        return RedirectResponse(f"/controls?err={_q('No supervisor has reported status, so the factory cannot be '
-                                                    'restarted from here. Start one with `factory supervise`, or '
-                                                    'restart an older one by hand so it reports status.')}",
-                                status_code=303)
+        err = ("No supervisor has reported status, so the factory cannot be restarted from here. Start one with "
+               "`factory supervise`, or restart an older one by hand so it reports status.")
+        return RedirectResponse(f"/controls?err={_q(err)}", status_code=303)
     if d["active"] or not request_restart(fx.cfg.data_dir, fx.release, by=human(session["user"])):
         return RedirectResponse(f"/controls?err={_q('A deploy or restart is already in progress.')}", status_code=303)
     request.app.state.auth.users.audit(human(session["user"]), "restart_requested", fx.release)

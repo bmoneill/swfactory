@@ -9,7 +9,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from ...core.users import PERM_LABELS, PERMS, ROLES, UserError
-from ..auth import (CHALLENGE_COOKIE, PRE_CSRF_COOKIE, SESSION_COOKIE, TooManyCodes, check_csrf, require_perm,
+from ..auth import (CHALLENGE_COOKIE, PRE_CSRF_COOKIE, SESSION_COOKIE, TooManyCodes, require_perm,
                     require_user_pending, verify_password)
 from ..mail import MailError
 from .views import form, render

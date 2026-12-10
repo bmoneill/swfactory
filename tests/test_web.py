@@ -11,8 +11,8 @@ from factory.web.app import create_app
 from factory.web.auth import hash_password
 
 
-@pytest.fixture
-def client(tmp_path):
+def make_client(tmp_path):
+    """A signed-out test client on a fresh factory with one project target and an outbox mailer."""
     cfg = from_dict({"server": {"data_dir": str(tmp_path / "d"), "admin_password_hash": hash_password("pw"),
                                 "admin_email": "admin@example.com", "public_url": "https://factory.example.com"},
                      "email": {"kind": "outbox"}, "sandbox": {"kind": "local"},
@@ -23,6 +23,11 @@ def client(tmp_path):
     c = TestClient(create_app(fx), follow_redirects=False)
     c.fx = fx
     return c
+
+
+@pytest.fixture
+def client(tmp_path):
+    return make_client(tmp_path)
 
 
 def token(html):

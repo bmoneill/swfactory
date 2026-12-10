@@ -15,7 +15,12 @@ from factory.core.models import Status
 from factory.web import mail
 from factory.web.auth import hash_password
 from factory.web.mail import MailError, SmtpMailer
-from tests.test_web import client, last_code, login, outbox, token  # noqa: F401  (client is a fixture)
+from tests.test_web import last_code, login, make_client, outbox, token
+
+
+@pytest.fixture
+def client(tmp_path):
+    return make_client(tmp_path)
 
 
 def other(c):

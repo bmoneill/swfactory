@@ -8,7 +8,12 @@ from factory.core.config import from_dict
 from factory.deploy import release, supervisor
 from factory.deploy.supervisor import Supervisor
 from factory.web.routes import views
-from tests.test_web import client, login, token  # noqa: F401  (client is a fixture)
+from tests.test_web import login, make_client, token
+
+
+@pytest.fixture
+def client(tmp_path):
+    return make_client(tmp_path)
 
 
 def write_status(c, **kw):
