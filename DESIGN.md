@@ -221,6 +221,15 @@ A loop in the web process (separate thread/asyncio task; can be split into its o
 
 Tool execution runs in a Docker container with the worktree mounted, no network (or an allowlist for package mirrors), CPU/mem/time limits, and **no credentials**. LLM calls and git pushes happen in the host orchestrator, so keys never enter the container. `local.py` (unsandboxed) exists for tests only and refuses to start unless `FACTORY_ALLOW_UNSAFE=1`.
 
+### 4.4.1 Event hooks (`core/events.py`)
+
+The one outbound integration seam. `IssueStore` calls an `on_event` callback after each committed create, transition or comment, and the scheduler raises `budget.cap_hit` when a daily cap starts blocking a target (on the edge, not every tick). `EventBus` matches events against `[[hooks]]` in `factory.toml` and runs each hook's argv (no shell) with the event as JSON on stdin, on one background thread.
+
+- **Subscriptions:** event types, `attention` (the issue entered `proposed`, `needs_info`, `in_review` or `blocked`, or a cap was hit), or `to:<status>`.
+- **Payload:** `event, target, issue, title, from, to, actor, reason, run, head_sha, kind, attention, time, url`. Never the issue body or comments. `url` needs `server.public_url`.
+- **Trust:** hooks come only from human-owned config, run on the host with a minimal environment plus the hook's own `env`, and are outbound only: they cannot change issue state. Payload text is untrusted data and only ever travels on stdin.
+- **Failure:** best effort, at most once. A slow hook is killed (whole process group) at `timeout_seconds`; failures are logged to `hook_deliveries` (last 500, shown on Controls) and never block the store or the orchestrator.
+
 ### 4.5 Web UI (`factory/web`)
 
 FastAPI + Jinja2 + HTMX; everything except `/login` (and `/healthz`) requires a signed-in user with the permission for that route.

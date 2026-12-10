@@ -119,6 +119,13 @@ cp factory.toml.example factory.toml
 - **Budgets.** `[budget]` caps spending per run, per issue, per day and per
   target. Review these before you enable a real provider.
 
+- **Event hooks.** `[[hooks]]` runs a command of your own when something needs a
+  human (a proposed issue, a question, a branch ready for review, a blocked
+  issue, a budget cap). The event arrives as JSON on stdin, so a notifier for
+  Slack, email or a pager is a short script you write for your deployment. See
+  `factory.toml.example`; the Controls page lists recent deliveries and has a
+  test button.
+
 ### 5. Set the secrets
 
 Secrets come from the environment, never from `factory.toml`. Set them in your
