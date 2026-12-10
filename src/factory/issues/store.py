@@ -49,8 +49,9 @@ def parse_trailers(message: str) -> dict[str, str]:
 
 
 class IssueStore:
-    def __init__(self, workdir: Path, remote: str | None, target: str):
+    def __init__(self, workdir: Path, remote: str | None, target: str, on_event=None):
         self.workdir, self.remote, self.target = Path(workdir), remote, target
+        self.on_event = on_event  # called with a dict after each create / transition / comment is committed
         self._tlock = threading.RLock()
         self._ensure()
 
@@ -99,6 +100,16 @@ class IssueStore:
         if self.remote:
             self._g("push", "-q", "origin", "HEAD:refs/heads/main")
         return self._g("rev-parse", "HEAD").strip()
+
+    def _emit(self, event: str, issue_id: str, title: str, **fields) -> None:
+        """Tell listeners a change was committed. A listener failure must never undo or fail the write."""
+        if self.on_event is None:
+            return
+        try:
+            self.on_event({"event": event, "target": self.target, "issue": issue_id, "title": title,
+                           **{k: v for k, v in fields.items() if v not in ("", None)}})
+        except Exception:
+            pass
 
     # ---- paths
     def _dir(self, issue_id: str) -> Path:
@@ -167,6 +178,7 @@ class IssueStore:
             (d / "issue.md").write_text(_dump(front, body))
             self._commit(f"issue({iid}): create {title.strip()[:60]}",
                          {"Issue": iid, "Action": "create", "To": status.value, "Actor": actor, "Run": run})
+        self._emit("issue.created", iid, title.strip(), to=status.value, actor=actor, run=run)
         return self.get(iid)
 
     def transition(self, issue_id: str, to: Status, *, actor: str, reason: str = "", run: str = "",
@@ -187,6 +199,8 @@ class IssueStore:
                          {"Issue": issue_id, "Action": "transition", "From": issue.status.value,
                           "To": to.value, "Actor": actor, "Reason": reason.strip().replace("\n", " "),
                           "Run": run, "Branch": branch, "Head-SHA": head_sha})
+        self._emit("issue.transition", issue_id, issue.title, to=to.value, actor=actor, reason=reason.strip(),
+                   run=run, head_sha=head_sha, **{"from": issue.status.value})
         return self.get(issue_id)
 
     def comment(self, issue_id: str, *, author: str, body: str, kind: str = "comment", run: str = "") -> Comment:
@@ -194,7 +208,7 @@ class IssueStore:
         with self._write_lock():
             if self._remote_has_main():
                 self._g("pull", "-q", "--rebase", "origin", "main")
-            self.get(issue_id)  # existence
+            title = self.get(issue_id).title  # existence
             cdir = self._dir(issue_id) / "comments"
             cdir.mkdir(exist_ok=True)
             n = max([int(p.stem) for p in cdir.glob("*.md")], default=0) + 1
@@ -203,6 +217,7 @@ class IssueStore:
             self._commit(f"issue({issue_id}): {kind} #{n:04d}",
                          {"Issue": issue_id, "Action": "comment", "Actor": author,
                           "Comment": f"{n:04d}", "Kind": kind, "Run": run})
+        self._emit("issue.comment", issue_id, title, kind=kind, actor=author, run=run)
         return self.comments(issue_id)[-1]
 
     def edit(self, issue_id: str, *, actor: str, title: str | None = None, body: str | None = None,

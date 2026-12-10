@@ -19,6 +19,7 @@ class Scheduler:
         self.pool = ThreadPoolExecutor(max_workers=fx.cfg.orchestrator.workers)
         self._lock = threading.Lock()
         self._inflight: set[tuple] = set()
+        self._capped: dict[str, str] = {}   # target -> cap message already announced (event fires on the edge only)
         self._failed: set[tuple] = set()   # jobs that raised; not retried until restart (avoids hot loops)
         self._futures: list[Future] = []
         self._stop = threading.Event()
@@ -76,6 +77,16 @@ class Scheduler:
                 return "scheduled"
         return None
 
+    def _announce_cap(self, target: str, why) -> None:
+        """Raise `budget.cap_hit` once when a daily cap starts blocking a target, again only after it clears."""
+        if why is None or why.scope == "paused":  # a human pausing the factory is not news
+            self._capped.pop(target, None)
+            return
+        if self._capped.get(target) != str(why):
+            self._capped[target] = str(why)
+            self.fx.events.emit({"event": "budget.cap_hit", "target": target, "title": f"Budget cap reached: {why}",
+                                 "reason": str(why)})
+
     def tick(self, wait: bool = False) -> int:
         fx = self.fx
         started = 0
@@ -89,6 +100,7 @@ class Scheduler:
                 log.exception("sync failed for %s", target)
                 continue
             why = fx.budget.blocked(target)
+            self._announce_cap(target, why)
             if why:  # daily cap for this target or overall: start nothing; work stays queued until budget frees
                 log.debug("budget: no new work for %s: %s", target, why)
                 continue

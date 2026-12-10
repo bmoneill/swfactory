@@ -55,6 +55,17 @@ image = "factory-sandbox:latest" # build first: docker build -t factory-sandbox:
 network = "none"                 # agents install dependencies into a workspace venv (see implement.md): that needs
                                  # network access, e.g. "bridge" (or a network that only reaches a package mirror)
 
+# Event hooks: run a command when something needs a human. The event is JSON on stdin (event, target, issue,
+# title, from, to, actor, reason, run, head_sha, kind, attention, time, url). Delivery is best effort.
+# "on" takes issue.created, issue.transition, issue.comment, budget.cap_hit, "attention" (a human has something
+# to do) or "to:<status>". Values like "$NAME" in env are read from the server's environment, not stored here.
+# [[hooks]]
+# name = "notify"
+# on = ["attention", "budget.cap_hit"]
+# command = ["/opt/hooks/notify.sh"]
+# timeout_seconds = 10
+# env = { WEBHOOK_URL = "$NOTIFY_URL" }
+
 [deploy]
 enabled = true
 releases_dir = "releases"

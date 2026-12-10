@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .core.config import Config
 from .core.db import Db
+from .core.events import EventBus
 from .issues.store import IssueStore
 from .llm.base import MeteredClient
 from .llm.pricing import Price
@@ -43,10 +44,11 @@ class Factory:
         d.mkdir(parents=True, exist_ok=True)
         self.db = Db(d / "factory.db")
         self.budget = Budget(cfg.budget, self.db)
+        self.events = EventBus(cfg.hooks, self.db, cfg.server.public_url)
         self.stores: dict[str, IssueStore] = {}
         self.repos: dict[str, CodeRepo] = {}
         for name, t in cfg.targets.items():
-            self.stores[name] = IssueStore(d / "issues" / name, t.issues_repo, name)
+            self.stores[name] = IssueStore(d / "issues" / name, t.issues_repo, name, on_event=self.events.emit)
             self.repos[name] = CodeRepo(d / "code" / name, t.code_repo, t.main_branch, d / "work" / name)
             self.repos[name].ensure()
         self.release = release_sha()

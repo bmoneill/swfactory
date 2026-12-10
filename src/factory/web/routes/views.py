@@ -385,6 +385,7 @@ def controls(request: Request, session=Depends(require_user)):
     return render(request, "controls.html", session, paused=fx.budget.paused, release=fx.release,
                   limits={n: fx.budget.limit(n) for n in LIMITS}, cost_today=fx.db.cost_today(),
                   deploy=deploy_state(fx.cfg.data_dir), in_progress=in_progress,
+                  hooks=fx.cfg.hooks, deliveries=fx.db.list_hook_deliveries(15),
                   err=request.query_params.get("err", ""), msg=request.query_params.get("msg", ""))
 
 
@@ -410,6 +411,17 @@ async def restart(request: Request, session=Depends(require_perm("deploy.restart
     request.app.state.auth.users.audit(human(session["user"]), "restart_requested", fx.release)
     return RedirectResponse(f"/controls?msg={_q('Restart requested. The page will reload when the factory is back.')}",
                             status_code=303)
+
+
+@router.post("/controls/hook-test")
+async def hook_test(request: Request, session=Depends(require_perm("controls.manage"))):
+    """Send a sample event to every configured hook (they all receive it, whatever they subscribe to)."""
+    await form(request, session)
+    fx = request.app.state.fx
+    if not fx.cfg.hooks:
+        return RedirectResponse(f"/controls?err={_q('No hooks are configured.')}", status_code=303)
+    fx.events.emit({"event": "test", "target": next(iter(fx.cfg.targets)), "title": "Test event from the factory"})
+    return RedirectResponse(f"/controls?msg={_q('Test event sent. Results appear under Event hooks.')}", status_code=303)
 
 
 @router.post("/controls/pause")

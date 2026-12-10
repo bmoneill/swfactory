@@ -8,6 +8,8 @@ import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
+from .events import HookConfig, validate_hook
+
 ROLES = ("triage", "implement", "review", "retro")
 
 
@@ -186,6 +188,7 @@ class Config:
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
     deploy: DeployConfig = field(default_factory=DeployConfig)
     targets: dict[str, TargetConfig] = field(default_factory=dict)
+    hooks: list[HookConfig] = field(default_factory=list)
     prices: dict[str, list[float]] = field(default_factory=dict)  # "provider:model" -> USD per 1M tokens
     base_dir: Path = field(default_factory=Path.cwd)
 
@@ -273,6 +276,13 @@ def from_dict(raw: dict, base_dir: Path | None = None) -> Config:
                 raise ValueError(f"targets.{name}.artifacts: pattern must be relative and stay inside the "
                                  f"workspace: {g!r}")
         cfg.targets[name] = tc
+    names = set()
+    for i, h in enumerate(raw.get("hooks", [])):
+        hook = validate_hook(_build(HookConfig, h), i)
+        if hook.name in names:
+            raise ValueError(f"hooks[{i}]: duplicate hook name {hook.name!r}")
+        names.add(hook.name)
+        cfg.hooks.append(hook)
     if not cfg.targets:
         raise ValueError("config defines no targets")
     cfg.server.admin_password_hash = os.environ.get(

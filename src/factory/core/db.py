@@ -44,7 +44,11 @@ CREATE INDEX IF NOT EXISTS challenges_user ON login_challenges(user_id);
 CREATE TABLE IF NOT EXISTS audit(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, actor TEXT, action TEXT, subject TEXT, detail TEXT);
 CREATE TABLE IF NOT EXISTS revoked_sessions(sid TEXT PRIMARY KEY, expires REAL);
+CREATE TABLE IF NOT EXISTS hook_deliveries(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, hook TEXT, event TEXT, issue TEXT, status TEXT,
+  exit_code INTEGER, duration_ms INTEGER, detail TEXT, created TEXT);
 """
+HOOK_DELIVERIES_KEEP = 500
 
 FEEDBACK_CATEGORIES = ("tool_problem", "prompt_unclear", "missing_context",
                        "slow_or_costly", "process", "suggestion", "other")
@@ -87,6 +91,19 @@ class Db:
             finally:
                 if not self._mem:
                     conn.close()
+
+    # ---- hook deliveries
+    def add_hook_delivery(self, *, hook: str, event: str, issue: str, status: str, exit_code: int | None,
+                          duration_ms: int, detail: str) -> None:
+        with self._c() as c:
+            c.execute("INSERT INTO hook_deliveries(hook,event,issue,status,exit_code,duration_ms,detail,created) "
+                      "VALUES(?,?,?,?,?,?,?,?)", (hook, event, issue, status, exit_code, duration_ms, detail, now()))
+            c.execute("DELETE FROM hook_deliveries WHERE id <= (SELECT MAX(id) FROM hook_deliveries) - ?",
+                      (HOOK_DELIVERIES_KEEP,))
+
+    def list_hook_deliveries(self, limit: int = 20) -> list[dict]:
+        with self._c() as c:
+            return [dict(r) for r in c.execute("SELECT * FROM hook_deliveries ORDER BY id DESC LIMIT ?", (limit,))]
 
     # ---- kv / counters
     def kv_get(self, key: str, default: str | None = None) -> str | None:

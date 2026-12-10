@@ -58,4 +58,16 @@
  {% if h[1] %}<span class="hint">{{ h[1] }}</span>{% endif %}</label>
 {% endfor %}</div>
 {% if editable %}<div class="actions"><button class="primary">Save budgets</button><span class="mut sm">Invalid values are rejected and nothing is saved.</span></div></form>{% else %}</div>{% endif %}
+
+{% if hooks %}<div class="section"><h2>Event hooks</h2></div>
+<div class="card">
+ <p class="mut sm">Each hook receives matching events as JSON on stdin. Delivery is best effort and never blocks the factory.</p>
+ <table><thead><tr><th>Hook</th><th>Subscribes to</th></tr></thead><tbody>
+ {% for h in hooks %}<tr><td>{{ h.name }}</td><td>{{ h.on|join(', ') }}</td></tr>{% endfor %}</tbody></table>
+ {% if 'controls.manage' in session.perms %}<form method="post" action="/controls/hook-test" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Send test event</button></form>{% endif %}
+ {% if deliveries %}<h3>Recent deliveries</h3>
+ <table><thead><tr><th>When</th><th>Hook</th><th>Event</th><th>Result</th></tr></thead><tbody>
+ {% for d in deliveries %}<tr><td>{{ d.created }}</td><td>{{ d.hook }}</td><td>{{ d.event }}{% if d.issue %} #{{ d.issue }}{% endif %}</td>
+ <td class="{{ 'ok' if d.status == 'ok' else 'bad' }}">{{ d.status }}{% if d.detail %}<span class="mut sm"> {{ d.detail }}</span>{% endif %}</td></tr>{% endfor %}</tbody></table>{% endif %}
+</div>{% endif %}
 {% endblock %}
