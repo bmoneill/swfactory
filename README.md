@@ -24,10 +24,11 @@ experiences and improve its processes over time.
 
 This repository is the base. It is most likely not the best solution for your project.
 Many features are intentionally missing because they may not apply to your project.
-For example, you may want to have a different issue lifecycle, or maybe you are
-building a UI-heavy app and want agents to generate screenshots and videos for review.
-You can ask the factory to add new features, and it will implement them, test
-them, and deploy them to itself.
+For example, you may want to have a different issue lifecycle, you may want multiple
+models to review changes, or maybe you are building a UI-heavy app and want
+agents to generate and display screenshots and videos for review. You can ask
+the factory to add new features, and it will implement them, test them, and
+deploy them to itself.
 
 ## SDLC
 
