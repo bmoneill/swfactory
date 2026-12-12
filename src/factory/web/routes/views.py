@@ -318,6 +318,17 @@ def run_live(request: Request, run_id: str, session=Depends(require_user)):
     return resp
 
 
+@router.post("/runs/{run_id}/stop")
+async def stop_run(request: Request, run_id: str, session=Depends(require_perm("controls.manage"))):
+    """A human asks an in-progress run to stop; it ends at its next step boundary (a step already underway finishes)."""
+    await form(request, session)
+    db = request.app.state.fx.db
+    if not db.get_run(run_id):
+        raise HTTPException(404, "no such run")
+    db.request_stop(run_id)
+    return RedirectResponse(f"/runs/{run_id}", status_code=303)
+
+
 @router.get("/runs/{run_id}/artifacts/{path:path}")
 def artifact(request: Request, run_id: str, path: str, session=Depends(require_user)):
     """Serve a file an agent's run produced. The file is untrusted (it came out of the sandbox), and this is the

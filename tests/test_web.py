@@ -209,3 +209,23 @@ def test_blank_title_falls_back(tmp_path):
     cfg = from_dict({"server": {"title": "  "}, "targets": {"project": {"code_repo": "c", "issues_repo": "i"}}},
                     base_dir=tmp_path)
     assert cfg.server.title == "Software Factory" and cfg.target_label("project") == "project"
+
+
+def test_stop_run(client):
+    login(client)
+    db = client.fx.db
+    rid = db.create_run(target="project", issue_id="0001", role="implement", model="m")
+    page = client.get(f"/runs/{rid}")
+    assert "Stop run" in page.text
+    assert client.post(f"/runs/{rid}/stop", data={"csrf": "bad"}).status_code == 403
+    assert not db.stop_requested(rid)
+    r = client.post(f"/runs/{rid}/stop", data={"csrf": token(page.text)})
+    assert r.status_code == 303 and db.stop_requested(rid)
+    assert "stop requested" in client.get(f"/runs/{rid}").text
+    db.finish_run(rid, outcome="stopped")
+    assert "Stop run" not in client.get(f"/runs/{rid}").text
+    assert not db.request_stop(rid)  # finished runs cannot be stopped
+
+
+def test_stop_run_requires_login(client):
+    assert client.post("/runs/r_x/stop", data={"csrf": "x"}).status_code in (303, 401, 403)

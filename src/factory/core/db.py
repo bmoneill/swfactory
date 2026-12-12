@@ -67,6 +67,9 @@ class Db:
         self._mem = sqlite3.connect(":memory:", check_same_thread=False) if self.path == ":memory:" else None
         with self._c() as c:
             c.executescript(SCHEMA)
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(runs)")}
+            if "stop_requested" not in cols:  # migration for databases created before run stopping existed
+                c.execute("ALTER TABLE runs ADD COLUMN stop_requested INTEGER DEFAULT 0")
 
     @contextmanager
     def _c(self):
@@ -132,6 +135,17 @@ class Db:
         with self._c() as c:
             c.execute("UPDATE runs SET status='done', outcome=?, summary=?, head_sha=?, test_output=?, finished=? "
                       "WHERE id=?", (outcome, summary, head_sha, test_output, now(), run_id))
+
+    def request_stop(self, run_id: str) -> bool:
+        """Ask a running run to stop at its next step boundary. False if it is not running."""
+        with self._c() as c:
+            cur = c.execute("UPDATE runs SET stop_requested=1 WHERE id=? AND status='running'", (run_id,))
+            return cur.rowcount == 1
+
+    def stop_requested(self, run_id: str) -> bool:
+        with self._c() as c:
+            r = c.execute("SELECT stop_requested FROM runs WHERE id=?", (run_id,)).fetchone()
+        return bool(r and r["stop_requested"])
 
     def get_run(self, run_id: str) -> dict | None:
         with self._c() as c:

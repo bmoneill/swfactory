@@ -26,7 +26,8 @@ _TOOL_TITLES = {"finish": "Finished the run", "give_feedback": "Left feedback", 
                 "dismiss_feedback": "Dismissed feedback"}
 
 _STOP_REASONS ={"budget": "Stopped: over budget", "llm_error": "Stopped: model error",
-                 "step_limit": "Stopped: step limit reached"}
+                 "step_limit": "Stopped: step limit reached",
+                 "stopped": "Stopped by a user"}
 
 
 @dataclass

@@ -3,6 +3,7 @@ import pytest
 
 from factory.core.models import Status, human
 from factory.orchestrator.merge import MergeError, merge_issue
+from factory.orchestrator.runs import branch_name, process_issue
 from factory.orchestrator.scheduler import Scheduler
 from factory.smoke import _register_scripts, _seed
 from factory.core.config import from_dict
@@ -91,3 +92,21 @@ def test_review_page_and_web_merge(env):
     r = c.post("/issues/project/0001/merge", data={"csrf": tok(page.text), "sha": sha})
     assert r.status_code == 303 and st.get("0001").status == Status.MERGED
     assert "Merged" in c.get(r.headers["location"]).text
+
+
+def test_stop_after_agent_finishes_pushes_nothing(env, monkeypatch):
+    """A stop requested while tests run (after the agent loop has ended) must still be honored."""
+    fx, st, _ = env
+    issue = st.create(title="Add subtract again", body="x", actor=human("t"), status=Status.ACCEPTED)
+    repo = fx.repos["project"]
+    commit_all = repo.commit_all
+
+    def commit_then_stop(wt, message):
+        commit_all(wt, message)
+        assert fx.db.request_stop(message.rsplit("Run: ", 1)[1])
+
+    monkeypatch.setattr(repo, "commit_all", commit_then_stop)
+    assert process_issue(fx, "project", issue.id) == Status.BLOCKED.value
+    cur = st.get(issue.id)
+    assert "stopped by a user" in cur.comments[-1].body
+    assert repo.remote_head(branch_name(cur)) is None

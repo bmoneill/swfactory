@@ -39,5 +39,6 @@ def execute_role(fx, *, role: str, target: str, issue_id: str | None, root: Path
                       issue_id=issue_id, sandbox=fx.sandbox(root, target) if root else None, test_cmd=t.test_cmd,
                       allowed_targets=allowed_targets or (target,))
     result = run_agent(llm=fx.llm(role, target, run_id), system=prompt.system, user_message=context.user_message,
-                       allowed=prompt.tools, ctx=ctx, max_steps=o.max_steps, record=record)
+                       allowed=prompt.tools, ctx=ctx, max_steps=o.max_steps, record=record,
+                       should_stop=lambda: fx.db.stop_requested(run_id))
     return RoleOutcome(run_id, result)

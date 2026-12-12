@@ -688,3 +688,15 @@ issues_repo = "{tmp_path}/i.git"
     assert run("create", "alice", "--email", "alice@example.com") == 2          # no server.public_url
     assert "server.public_url" in capsys.readouterr().err
     assert run("list") == 0 and "alice" not in capsys.readouterr().out
+
+
+def test_stopping_a_run_needs_controls_manage(client):
+    login(client)
+    viewer = ready_user(client)
+    db = client.fx.db
+    rid = db.create_run(target="project", issue_id="0001", role="implement", model="m")
+    page = viewer.get(f"/runs/{rid}").text
+    assert "Stop run" not in page
+    csrf = token(viewer.get("/account").text)
+    assert viewer.post(f"/runs/{rid}/stop", data={"csrf": csrf}).status_code == 403
+    assert not db.stop_requested(rid)

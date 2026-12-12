@@ -105,3 +105,18 @@ def test_every_agent_tool_leaves_gates_closed(fx, tmp_path):
                        "reason": "r", "summary": "s"}, ctx, list(TOOLS))
     for i in fx.stores["project"].list():
         assert i.status not in (Status.ACCEPTED, Status.MERGED) or i.origin.startswith("human:")
+
+
+def test_loop_stops_when_requested(fx, tmp_path):
+    ctx = make_ctx(fx, tmp_path)
+    llm = FakeLLM([call("list_files", path="."), call("finish", summary="done")])
+    rec, calls = [], [0]
+
+    def should_stop():
+        calls[0] += 1
+        return calls[0] > 1  # allow the first step, stop before the second
+
+    res = run_agent(llm=llm, system="s", user_message="u", allowed=["list_files", "finish"], ctx=ctx, max_steps=5,
+                    record=lambda k, p: rec.append((k, p)), should_stop=should_stop)
+    assert res.stop_reason == "stopped" and res.steps == 1
+    assert ("stop", {"reason": "stopped"}) in rec

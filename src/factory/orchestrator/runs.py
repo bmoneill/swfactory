@@ -9,6 +9,7 @@ from ..issues.store import slugify
 from . import artifacts
 
 log = logging.getLogger("factory.runs")
+_STOPPED = "Run stopped by a user. Nothing was pushed. Re-queue the issue to try again, or reject it."
 
 
 def branch_name(issue) -> str:
@@ -60,6 +61,9 @@ def _run(fx, target: str, issue_id: str, branch: str) -> str:
             if r.stop_reason == "asked":  # ask_question already moved the issue to needs_info
                 fx.db.finish_run(out.run_id, outcome="needs_info", summary=r.question)
                 return Status.NEEDS_INFO.value
+            if r.stop_reason == "stopped":  # a user stopped the run; nothing is pushed
+                fx.db.finish_run(out.run_id, outcome="stopped", summary=r.error)
+                return _block(fx, target, issue_id, _STOPPED, out.run_id)
             if r.stop_reason == "budget":  # nothing will be pushed, so don't spend time on tests
                 fx.db.finish_run(out.run_id, outcome="deferred" if r.deferred else "budget", summary=r.error)
                 if r.deferred:
@@ -86,8 +90,13 @@ def _run(fx, target: str, issue_id: str, branch: str) -> str:
                     log.exception("artifact collection failed")
                     report += f"\n[artifacts] collection failed: {type(e).__name__}: {e}"
             repo.clean_untracked(wt)  # build/test output must not be committed by the next attempt
-            fx.db.finish_run(out.run_id, outcome="tests_passed" if ok else "tests_failed", summary=last_summary,
-                             head_sha=head, test_output=_tail(report))
+            done = {"summary": last_summary, "head_sha": head, "test_output": _tail(report)}
+            fx.db.finish_run(out.run_id, outcome="tests_passed" if ok else "tests_failed", **done)
+            # a stop can arrive during tests/build, after the agent loop has ended. Checked after finish_run,
+            # which closes the run to further requests, so none can slip in between this check and the push.
+            if fx.db.stop_requested(out.run_id):
+                fx.db.finish_run(out.run_id, outcome="stopped", **done)
+                return _block(fx, target, issue_id, _STOPPED, out.run_id)
             if ok:
                 repo.push(wt, branch)
                 store.comment(issue_id, author=ORCHESTRATOR, kind="summary", run=out.run_id,

@@ -3,7 +3,10 @@
   <div class="crumbs"><a href="/runs">Runs</a>{% if rv.issue_id %} › <a href="/issues/{{ rv.target }}/{{ rv.issue_id }}">{{ target_label(rv.target) }} #{{ rv.issue_id }}{% if rv.issue_title %} · {{ rv.issue_title|truncate(60) }}{% endif %}</a>{% endif %}</div>
   <div class="run-title"><h1>{{ rv.role|role_label }} Run</h1>{{ role(rv.role) }}{{ outcome(rv.outcome) }}</div>
   <div class="sub"><code>{{ rv.id }}</code><span title="{{ rv.started }}">Started {{ rv.started|ago }}</span></div>
-</div></div>
+</div>
+{% if rv.active %}{% if run.stop_requested %}<span class="mut sm">· stop requested, nothing will be pushed</span>
+{% elif 'controls.manage' in session.perms %}<form method="post" action="/runs/{{ rv.id }}/stop" class="inline" onsubmit="return confirm('Stop this run?')"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">Stop run</button></form>{% endif %}{% endif %}
+</div>
 
 <div class="grid cols-4 run-stats">
   <div class="stat t-blue"><div class="v">{{ rv.duration or '–' }}</div><div class="l">{{ 'Running for' if rv.active else 'Duration' }}</div></div>

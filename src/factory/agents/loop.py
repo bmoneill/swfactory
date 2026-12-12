@@ -12,7 +12,7 @@ from .tools import ToolContext, execute, specs_for
 
 @dataclass
 class AgentResult:
-    stop_reason: str   # finish | asked | step_limit | budget | llm_error | no_finish
+    stop_reason: str   # finish | asked | step_limit | budget | llm_error | no_finish | stopped
     summary: str = ""
     question: str = ""
     error: str = ""
@@ -26,13 +26,17 @@ class AgentResult:
 
 
 def run_agent(*, llm, system: str, user_message: str, allowed: list[str], ctx: ToolContext,
-              max_steps: int, record: Callable[[str, object], None], max_tokens: int = 4096) -> AgentResult:
+              max_steps: int, record: Callable[[str, object], None], max_tokens: int = 4096,
+              should_stop: Callable[[], bool] | None = None) -> AgentResult:
     messages = [Message.user(user_message)]
     specs = specs_for(allowed)
     nudged = False
     record("message", messages[0].to_dict())
     for step in range(1, max_steps + 1):
         ctx.step = step
+        if should_stop and should_stop():  # a user stopped the run from the UI
+            record("stop", {"reason": "stopped"})
+            return AgentResult("stopped", error="stopped by a user", steps=step - 1)
         try:
             resp = llm.complete(system=system, messages=messages, tools=specs, max_tokens=max_tokens)
         except BudgetExceeded as e:
