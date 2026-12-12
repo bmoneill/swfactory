@@ -1,8 +1,21 @@
-# Software Factory
+<div align="center">
+    <h1><b>swfactory: A self-improving, git-based software factory</b></h1>
+    <a href="https://github.com/bmoneill/swfactory/actions/workflows/ci.yml">
+    <img alt="Deploy status" src="https://github.com/bmoneill/swfactory/actions/workflows/ci.yml/badge.svg?branch=main" />
+    </a>
+</div>
 
-A baseline, self-improving, git-based software factory.
+## Table of contents
 
-## What it is
+- [Overview](#overview)
+- [How it works](#how-it-works)
+  - [Self-Improvement](#self-improvement)
+  - [Issue Lifecycle](#issue-lifecycle)
+- [Setup](#setup)
+- [Troubleshooting](#troubleshooting)
+- [Contributing](#contributing)
+
+## Overview
 
 This is a proof-of-concept for a self-improving software factory that can manage
 the entire lifecycle of a software project, from issue tracking to code review and
@@ -20,7 +33,7 @@ experiences and improve its processes over time.
 - Agents manage the vast majority of the work, with humans only needed for
   triage, final review, and deployment.
 
-## Self-Improvement
+### Self-improvement
 
 This repository is the base. It is most likely not the best solution for your project.
 Many features are intentionally missing because they may not apply to your project.
@@ -30,7 +43,7 @@ agents to generate and display screenshots and videos for review. You can ask
 the factory to add new features, and it will implement them, test them, and
 deploy them to itself.
 
-## SDLC
+### Issue lifecycle
 
 Each box is a stage in an issue's lifecycle. Arrows are the transitions, and
 the labels show who triggers them. Only humans accept and merge issues.
@@ -254,15 +267,15 @@ the supervisor.
 
 ### Troubleshooting
 
-| Symptom                                                   | Likely cause                                                                                                |
-| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `LocalSandbox is unsandboxed; set FACTORY_ALLOW_UNSAFE=1` | `[sandbox] kind = "local"` without the opt-in variable. Use Docker, or set the variable for a trusted trial |
-| Nobody can log in                                         | `FACTORY_ADMIN_PASSWORD_HASH` was unset on the first start (it only seeds the admin), or no email address / mailer for the code. Use `factory user …` |
-| `factory serve` exits: `two_factor = "email" needs a mailer` | configure `[email]`, or set `[auth] two_factor = "off"`                                              |
-| `factory serve` exits: `server.admin_user` / `server.admin_email` …   | the first admin is seeded from these on the first start: use a valid username, and set an email address when codes are on |
-| Runs fail with a provider error                           | the API key for that role's provider is missing from the environment of the `factory serve` process         |
-| Runs stop on a budget limit                               | a `[budget]` cap was reached. Raise it in `factory.toml`                                                    |
-| `pytest` or smoke fails after a fresh clone               | check the Python version (3.11+) and that you ran `pip install -e ".[dev]"` inside the venv                 |
+| Symptom                                                             | Likely cause                                                                                                                                          |
+| ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LocalSandbox is unsandboxed; set FACTORY_ALLOW_UNSAFE=1`           | `[sandbox] kind = "local"` without the opt-in variable. Use Docker, or set the variable for a trusted trial                                           |
+| Nobody can log in                                                   | `FACTORY_ADMIN_PASSWORD_HASH` was unset on the first start (it only seeds the admin), or no email address / mailer for the code. Use `factory user …` |
+| `factory serve` exits: `two_factor = "email" needs a mailer`        | configure `[email]`, or set `[auth] two_factor = "off"`                                                                                               |
+| `factory serve` exits: `server.admin_user` / `server.admin_email` … | the first admin is seeded from these on the first start: use a valid username, and set an email address when codes are on                             |
+| Runs fail with a provider error                                     | the API key for that role's provider is missing from the environment of the `factory serve` process                                                   |
+| Runs stop on a budget limit                                         | a `[budget]` cap was reached. Raise it in `factory.toml`                                                                                              |
+| `pytest` or smoke fails after a fresh clone                         | check the Python version (3.11+) and that you ran `pip install -e ".[dev]"` inside the venv                                                           |
 
 ## Contributing
 
@@ -277,3 +290,8 @@ for any bug or feature request, and submit a pull request for any code change.
 - Read [DESIGN.md](DESIGN.md) for the trust boundary, state machine and
   milestones.
 - Read [AGENTS.md](AGENTS.md) for the conventions agents follow in this repo.
+
+## License
+
+Copyright (c) 2026 Ben O'Neill <ben@oneill.sh>. This work is released under
+the terms of the MIT License. See [LICENSE](LICENSE) for the license terms.
