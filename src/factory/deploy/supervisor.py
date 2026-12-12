@@ -26,7 +26,9 @@ log = logging.getLogger("factory.supervisor")
 
 class Supervisor:
     def __init__(self, cfg: Config, config_path: str):
-        self.cfg, self.config_path = cfg, config_path
+        self.cfg = cfg
+        # the server runs with cwd=current, a clone without the (gitignored) config file
+        self.config_path = str(Path(config_path).resolve())
         self.releases = (Path(cfg.deploy.releases_dir) if Path(cfg.deploy.releases_dir).is_absolute()
                          else cfg.base_dir / cfg.deploy.releases_dir)
         self.current = self.releases / "current"
