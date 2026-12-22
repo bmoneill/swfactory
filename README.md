@@ -5,6 +5,8 @@
     </a>
 </div>
 
+<img alt="Dashboard Image" src="https://oneill.sh/img/swfactory-dashboard.png" />
+
 ## Table of contents
 
 - [Overview](#overview)
