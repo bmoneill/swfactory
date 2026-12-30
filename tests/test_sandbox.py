@@ -25,8 +25,15 @@ EXAMPLE = ROOT / "factory.toml.example"
 
 
 def _alive(pid: int) -> bool:
-    out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
-    return bool(out) and not out.startswith("Z")
+    """Running, and not a zombie: in a container nothing may reap those. The sandbox image has no `ps`."""
+    if Path("/proc/self/stat").exists():
+        try:
+            state = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].strip()
+        except (FileNotFoundError, ProcessLookupError):
+            return False
+    else:
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(state) and not state.startswith("Z")
 
 
 def _wait_gone(pid: int) -> bool:
@@ -97,7 +104,7 @@ def fake_docker(tmp_path, monkeypatch):
     d = tmp_path / "bin"
     d.mkdir()
     log = tmp_path / "docker.log"
-    (d / "docker").write_text(f'#!/bin/sh\necho "$@" >> {shlex.quote(str(log))}\n'
+    (d / "docker").write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> {shlex.quote(str(log))}\n'
                               'test "$1" = run || exit 0\nfor c; do :; done\nexec sh -c "$c"\n')
     (d / "docker").chmod(0o755)
     monkeypatch.setenv("PATH", f"{d}{os.pathsep}{os.environ['PATH']}")
