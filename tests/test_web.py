@@ -72,7 +72,11 @@ def test_login_flow_and_cookie_flags(client):
 def test_login_rate_limit(client):
     for _ in range(5):
         login(client, "bad")
-    assert login(client).status_code == 429
+    r = login(client)
+    assert r.status_code == 429
+    client.app.state.auth.limiter.reset("ip:testclient")
+    r = client.post("/login", data={"username": "admin", "password": "pw", "csrf": token(r.text)})
+    assert r.headers["location"] == "/login/verify"     # the form on the refusal page works once the limit has passed
 
 
 def test_csrf_required_on_post(client):

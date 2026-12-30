@@ -13,7 +13,7 @@ from factory.core.users import PERMS, ROLES, UserError, UserStore, normalize_ema
 from factory.core.db import Db
 from factory.core.models import Status
 from factory.web import mail
-from factory.web.auth import hash_password
+from factory.web.auth import RateLimiter, hash_password
 from factory.web.mail import MailError, SmtpMailer
 from tests.test_web import last_code, login, make_client, outbox, token
 
@@ -147,6 +147,9 @@ def test_codes_are_rate_limited_per_user(client):
         assert r.status_code == 303
     r = client.post("/login", data={"username": "admin", "password": "pw", "csrf": token(client.get("/login").text)})
     assert r.status_code == 429 and len(outbox(client)) == 5
+    client.app.state.auth.mail_limiter = RateLimiter()
+    r = client.post("/login", data={"username": "admin", "password": "pw", "csrf": token(r.text)})
+    assert r.headers["location"] == "/login/verify"     # the refusal page carries a working form
 
 
 def test_a_refused_resend_leaves_the_sent_code_working(client):
@@ -189,6 +192,8 @@ def test_failed_passwords_from_elsewhere_do_not_lock_out_the_real_user(client):
     r = attacker.post("/login", data={"username": "admin", "password": "guess",
                                       "csrf": token(attacker.get("/login").text)})
     assert r.status_code == 429                          # wrong passwords for the account are still refused
+    r = attacker.post("/login", data={"username": "admin", "password": "pw", "csrf": token(r.text)})
+    assert r.headers["location"] == "/login/verify"     # that page's form still takes the right password
     assert login(client).headers["location"] == "/"     # the right password still reaches the emailed code
     assert client.get("/").status_code == 200
 

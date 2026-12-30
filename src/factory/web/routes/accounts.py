@@ -58,7 +58,7 @@ async def login(request: Request):
     f = await request.form()
     username = str(f.get("username", ""))[:64].strip().lower()
     keys = [f"ip:{_ip(request)}", f"user:{username}"]
-    too_many = lambda: render(request, "login.html", None, 429, pre_csrf="", error="Too many attempts; try later.")
+    too_many = lambda: _login_page(request, 429, "Too many attempts; try later.")
     if auth.limiter.blocked(keys[0]):
         return too_many()
     pre = request.cookies.get(PRE_CSRF_COOKIE, "")
@@ -83,7 +83,7 @@ async def login(request: Request):
     try:
         token = await run_in_threadpool(auth.begin_login, user)
     except TooManyCodes:
-        return render(request, "login.html", None, 429, pre_csrf="", error="Too many codes requested; try later.")
+        return _login_page(request, 429, "Too many codes requested; try later.")
     except UserError as e:
         return _login_page(request, 400, str(e))
     except MailError:
