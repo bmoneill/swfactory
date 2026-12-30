@@ -252,6 +252,11 @@ failure. While it works, a banner at the top of every page shows its progress
 and the page reloads when the new release is up. The default build installs the
 versions pinned in `constraints.txt`.
 
+With `enabled = false` in `[deploy]`, a merge is not deployed. Restarts still
+work, and `factory release <sha>` still builds a release by hand. Set
+`keep_releases` to delete old releases after a successful deploy. The running
+release and the one before it are always kept. The default, 0, deletes nothing.
+
 Stopping the supervisor (Ctrl-C or `kill`) also stops the server and any build
 in progress.
 

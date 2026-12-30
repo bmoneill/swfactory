@@ -67,8 +67,9 @@ network = "none"                 # agents install dependencies into a workspace 
 # env = { WEBHOOK_URL = "$NOTIFY_URL" }
 
 [deploy]
-enabled = true
+enabled = true                   # false: a factory merge is not deployed; restarts from Controls still work
 releases_dir = "releases"
+keep_releases = 5                # after a deploy, delete all but the newest 5; 0 (the default) keeps every release
 health_url = "http://127.0.0.1:8000/healthz"
 
 # Per-target [targets.X.sandbox] overrides any key of [sandbox] for that target; `env` is added to the global one.

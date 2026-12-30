@@ -251,7 +251,10 @@ async def approve(request: Request, target: str, iid: str, session=Depends(requi
         return RedirectResponse(f"/issues/{target}/{iid}/review?err={_q(str(e)[:400])}", status_code=303)
     fx = request.app.state.fx
     note = f"Merged; main is now {sha[:8]}"
-    if fx.cfg.targets[target].is_factory:  # merge_issue has asked the supervisor to deploy it
+    if fx.cfg.targets[target].is_factory and not fx.cfg.deploy.enabled:
+        note += (". Deploys are off ([deploy] enabled = false), so the running factory is unchanged. To deploy this "
+                 f"by hand, run `factory release {sha[:12]}` and restart the factory.")
+    elif fx.cfg.targets[target].is_factory:  # merge_issue has asked the supervisor to deploy it
         request.app.state.auth.users.audit(human(session["user"]), "deploy_requested", sha[:12], f"issue {target}/{iid}")
         if not deploy_state(fx.cfg.data_dir)["online"]:
             return back(target, iid, err=note + ". No supervisor has reported status, so this merge may not be "
@@ -384,7 +387,7 @@ def controls(request: Request, session=Depends(require_user)):
     in_progress = sum(len(store.list(Status.IN_PROGRESS)) for store in fx.stores.values())
     return render(request, "controls.html", session, paused=fx.budget.paused, release=fx.release,
                   limits={n: fx.budget.limit(n) for n in LIMITS}, cost_today=fx.db.cost_today(),
-                  deploy=deploy_state(fx.cfg.data_dir), in_progress=in_progress,
+                  deploy=deploy_state(fx.cfg.data_dir), deploy_enabled=fx.cfg.deploy.enabled, in_progress=in_progress,
                   hooks=fx.cfg.hooks, deliveries=fx.db.list_hook_deliveries(15),
                   err=request.query_params.get("err", ""), msg=request.query_params.get("msg", ""))
 

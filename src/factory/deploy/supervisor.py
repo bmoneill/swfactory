@@ -21,7 +21,7 @@ import httpx
 
 from ..core.config import Config
 from ..vcs.git import git
-from .release import (ACTIONS, ACTIVE, build_release, read_request, read_status, stop_process,
+from .release import (ACTIONS, ACTIVE, build_release, prune_releases, read_request, read_status, stop_process,
                       write_status)
 
 log = logging.getLogger("factory.supervisor")
@@ -150,10 +150,20 @@ class Supervisor:
             git("tag", "-f", "last-good", sha, cwd=new, check=False)
             git("push", "-q", "-f", "origin", "refs/tags/last-good", cwd=new, check=False)
             log.info("deployed %s", sha)
+            self._prune([new, previous] if previous else [new])
             return True
         self._set("rolled_back", sha[:12], "The new release did not become healthy; the previous release was restored."
                   if previous else "The new release did not become healthy and there was no previous release.", "deploy")
         return False
+
+    def _prune(self, protect: list[Path]) -> None:
+        try:
+            removed = prune_releases(self.releases, self.cfg.deploy.keep_releases, protect)
+        except OSError as e:  # the deploy itself succeeded
+            log.warning("cannot prune old releases: %s", e)
+            return
+        if removed:
+            log.info("pruned old releases: %s", ", ".join(removed))
 
     def restart(self) -> bool:
         """Restart the running release (a new process, same code)."""
@@ -197,12 +207,18 @@ class Supervisor:
         log.info("%s requested by %s", action, req.get("by") or "unknown")
         if action == "restart":
             self.restart()
+        elif not self.cfg.deploy.enabled:  # an old request, or the server read a newer factory.toml than we did
+            log.error("not deploying %s: [deploy] enabled is false", sha)
+            self._set("failed", sha[:12], "Deploys are off ([deploy] enabled = false) in the config this supervisor "
+                      "started with; the running release is unchanged.", "deploy")
         else:
             self.deploy(sha)
 
     def run(self) -> None:
         if not self.current.exists():
             raise SystemExit(f"no release at {self.current}; bootstrap one with `factory release <sha>`")
+        if not self.cfg.deploy.enabled:
+            log.warning("[deploy] enabled is false: merges are not deployed; restarts from Controls still work")
         for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             if signal.getsignal(sig) != signal.SIG_IGN:  # ignored on purpose, as under nohup
                 signal.signal(sig, self._on_signal)
