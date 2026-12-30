@@ -1,7 +1,9 @@
 """Users, permissions, emailed invitations and email 2FA."""
 import json
+import os
 import re
 import sqlite3
+import stat
 import time
 
 import pytest
@@ -590,6 +592,65 @@ def test_validation_helpers():
     for bad in ("", "a@b", "a@b.c", "a@@b.com", "a b@c.com", "a@b.com\nBcc: x@y.com", "a@b.com,c@d.com", "a" * 300 + "@b.com"):
         with pytest.raises(UserError):
             normalize_email(bad)
+
+
+def _mode(path):
+    return stat.S_IMODE(os.stat(path).st_mode)
+
+
+def test_secret_files_are_private_from_the_first_byte(tmp_path, monkeypatch):
+    monkeypatch.setattr(os, "chmod", lambda *a, **k: pytest.fail("a new file must not need a chmod"))
+    old = os.umask(0o022)
+    try:
+        c = make_client(tmp_path)
+        login(c)
+        d = c.fx.cfg.data_dir
+        with c.fx.db._c() as con:                        # an open connection, so that -wal and -shm exist
+            con.execute("INSERT INTO kv VALUES('k', 'v')")
+            db_files = sorted(d.glob("factory.db*"))
+            assert [p.name for p in db_files] == ["factory.db", "factory.db-shm", "factory.db-wal"]
+            assert [_mode(p) for p in db_files] == [0o600] * 3
+    finally:
+        os.umask(old)
+    assert _mode(d) == _mode(d / "outbox") == 0o700 and _mode(d / "secret_key") == 0o600
+    assert [_mode(p) for p in (d / "outbox").iterdir()] == [0o600]
+
+
+def test_existing_installs_are_tightened_on_start(tmp_path):
+    c = make_client(tmp_path)
+    d = c.fx.cfg.data_dir
+    key = (d / "secret_key").read_text()
+    for p, mode in ((d, 0o755), (d / "factory.db", 0o644), (d / "secret_key", 0o644)):
+        p.chmod(mode)
+    c = make_client(tmp_path)
+    assert [_mode(p) for p in (d, d / "factory.db", d / "secret_key")] == [0o700, 0o600, 0o600]
+    assert (d / "secret_key").read_text() == key and login(c).headers["location"] == "/"
+
+
+def test_modes_that_cannot_be_changed_are_a_warning(tmp_path, monkeypatch, caplog):
+    make_client(tmp_path)
+    (tmp_path / "d").chmod(0o755)
+    (tmp_path / "d" / "factory.db").chmod(0o644)
+
+    def refuse(*a, **k):
+        raise PermissionError(1, "Operation not permitted")
+    with monkeypatch.context() as m:
+        m.setattr(os, "chmod", refuse)
+        assert login(make_client(tmp_path)).headers["location"] == "/"
+    assert "factory.db private to this user: Operation not permitted" in caplog.text
+    caplog.clear()
+    uid = os.geteuid()
+    monkeypatch.setattr(os, "geteuid", lambda: uid + 1)
+    assert login(make_client(tmp_path)).headers["location"] == "/"
+    assert "belongs to another user" in caplog.text and _mode(tmp_path / "d") == 0o755
+
+
+def test_an_empty_secret_key_file_is_replaced(tmp_path):
+    make_client(tmp_path)
+    key = tmp_path / "d" / "secret_key"
+    key.write_text("")
+    make_client(tmp_path)
+    assert len(key.read_text()) >= 48 and _mode(key) == 0o600
 
 
 def test_store_code_checks_are_attempt_counted():

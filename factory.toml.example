@@ -5,7 +5,7 @@
 [server]
 host = "127.0.0.1"          # put a TLS reverse proxy in front for remote use
 port = 8000
-data_dir = "data"
+data_dir = "data"            # private to the user that runs the factory: made mode 0700 on every start
 admin_user = "admin"
 public_url = "https://factory.example.com"  # base URL for sign-in links in invitation emails (never taken from the request)
 admin_email = "you@example.com"             # the seeded admin's address for sign-in codes (or FACTORY_ADMIN_EMAIL)
