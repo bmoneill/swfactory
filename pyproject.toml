@@ -1,16 +1,27 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]  # the first with SPDX license strings
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "factory"
+name = "swfactory"
 version = "0.1.0"
 description = "A baseline, self-improving software factory"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Ben O'Neill" }]
 requires-python = ">=3.11"
-dependencies = ["fastapi", "jinja2", "argon2-cffi", "itsdangerous", "httpx", "python-multipart", "uvicorn", "pyyaml"]
+dependencies = [
+  "fastapi>=0.116", "jinja2>=3.1", "argon2-cffi>=23.1", "itsdangerous>=2.2", "httpx>=0.27", "python-multipart>=0.0.18",
+  "uvicorn>=0.30", "pyyaml>=6.0.1",
+]
 
 [project.optional-dependencies]
-dev = ["pytest", "ruff"]
+dev = ["pytest>=8.0", "ruff>=0.13"]
+
+[project.urls]
+Homepage = "https://github.com/bmoneill/swfactory"
+Issues = "https://github.com/bmoneill/swfactory/issues"
 
 [project.scripts]
 factory = "factory.cli:main"

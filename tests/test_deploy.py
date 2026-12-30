@@ -1,13 +1,20 @@
 """The supervisor's request/status channels, restart, and the deploy notices in the web UI."""
 import json
+import os
+import re
+import subprocess
 import time
+import tomllib
+from pathlib import Path
 
 import pytest
 
-from factory.core.config import from_dict
+from factory.core.config import DeployConfig, from_dict
 from factory.deploy import release, supervisor
 from factory.deploy.supervisor import Supervisor
 from factory.web.routes import views
+from factory.orchestrator import merge
+from factory.vcs.git import git
 from tests.test_web import login, make_client, token
 
 
@@ -165,6 +172,131 @@ def test_a_request_arriving_during_a_deploy_is_kept(sup, monkeypatch):
     assert json.loads(sup.request.read_text())["sha"] == "second"
 
 
+def test_deploys_can_be_turned_off(sup):
+    """The supervisor refuses too: the request may predate the setting, or come from a server with a newer config."""
+    sup.cfg.deploy.enabled = False
+    release.request_deploy(sup.cfg.data_dir, "n" * 40)
+    sup.handle_request()
+    st = status_of(sup)
+    assert sup.log == [] and sup.current.resolve().name == "old111" and not sup.request.exists()
+    assert st["state"] == "failed" and st["sha"] == "n" * 12 and "enabled = false" in st["message"]
+    release.request_restart(sup.cfg.data_dir, "old111")                 # a restart is not a deploy
+    sup.handle_request()
+    assert sup.log == ["stop", "start"] and status_of(sup)["state"] == "healthy"
+
+
+# ---------------------------------------------------------------- building and pruning releases
+@pytest.fixture
+def repo(tmp_path):
+    r = tmp_path / "src"
+    git("init", "-q", "-b", "main", str(r))
+    (r / ".gitignore").write_text(".venv/\ndata/\n")
+    git("add", "-A", cwd=r)
+    git("commit", "-q", "-m", "first", cwd=r)
+    return r
+
+
+def commit(repo, name):
+    git("commit", "-q", "--allow-empty", "-m", name, cwd=repo)
+    return git("rev-parse", "HEAD", cwd=repo).strip()
+
+
+def test_build_output_that_is_not_utf8(repo, tmp_path):
+    sha = commit(repo, "x")
+    cfg = DeployConfig(build_cmd=r"printf 'caf\351'", smoke_cmd="")
+    assert release.build_release(cfg, str(repo), sha, tmp_path / "releases").name == sha[:12]
+    cfg.build_cmd += "; exit 1"
+    with pytest.raises(RuntimeError, match="caf\ufffd"):
+        release.build_release(cfg, str(repo), sha, tmp_path / "releases")
+
+
+def test_a_failed_clone_can_be_retried(repo, tmp_path):
+    sha, cfg = commit(repo, "x"), DeployConfig(build_cmd="", smoke_cmd="")
+    with pytest.raises(RuntimeError):
+        release.build_release(cfg, str(tmp_path / "missing"), sha, tmp_path / "releases")
+    assert list((tmp_path / "releases").iterdir()) == []
+    assert release.build_release(cfg, str(repo), sha, tmp_path / "releases").is_dir()
+
+
+def build(repo, releases, name, age_hours):
+    d = release.build_release(DeployConfig(build_cmd="mkdir -p .venv", smoke_cmd=""), str(repo), commit(repo, name),
+                              releases)
+    t = time.time() - age_hours * 3600
+    os.utime(d, (t, t))
+    return d
+
+
+def test_prune_keeps_what_a_rollback_needs(repo, tmp_path):
+    releases = tmp_path / "releases"
+    current, previous, spare, stale, building = (
+        build(repo, releases, n, age) for n, age in (("current", 90), ("previous", 80), ("spare", 70), ("stale", 60),
+                                                     ("building", 0)))
+    newest = build(repo, releases, "newest", 2)
+    (releases / "current").symlink_to(current)
+    assert release.prune_releases(releases, 0, [previous]) == []        # the default deletes nothing
+    assert sorted(release.prune_releases(releases, 1, [previous])) == sorted([spare.name, stale.name, newest.name])
+    assert sorted(d.name for d in releases.iterdir()) == sorted(["current", current.name, previous.name, building.name])
+
+
+def test_prune_only_deletes_untouched_releases(repo, tmp_path):
+    releases = tmp_path / "releases"
+    doomed, edited, with_data, moved = (build(repo, releases, n, 50) for n in ("doomed", "edited", "data", "moved"))
+    (edited / "notes.txt").write_text("mine")
+    (with_data / "data").mkdir()                                        # ignored by git, but no build makes it
+    git("commit", "-q", "--allow-empty", "-m", "local work", cwd=moved)
+    for d in (edited, with_data, moved):
+        os.utime(d, (0, 0))
+    (releases / "0123456789ab").mkdir()                                 # looks like a release, but is not a checkout
+    (releases / "backup").mkdir()
+    (releases / "abcdef123456").symlink_to(repo)
+    os.utime(build(repo, releases, "kept", 2))
+    before = {d.name for d in releases.iterdir()}
+    assert release.prune_releases(releases, 1, []) == [doomed.name]
+    assert before - {d.name for d in releases.iterdir()} == {doomed.name}
+
+
+def test_only_a_successful_deploy_prunes(sup, monkeypatch):
+    calls = []
+    monkeypatch.setattr(supervisor, "prune_releases", lambda d, keep, protect: calls.append((keep, protect)) or [])
+    sup.cfg.deploy.keep_releases = 3
+    old = sup.current.resolve()
+    sup.healthy_result = False
+    sup.deploy("n" * 40)
+    assert calls == []
+    sup.healthy_result = True
+    sup.deploy("n" * 40)
+    assert calls == [(3, [sup.built, old])]
+
+
+@pytest.mark.parametrize("value", [-1, "5", 1.5, True])
+def test_keep_releases_must_be_a_count(value):
+    with pytest.raises(ValueError, match="deploy.keep_releases"):
+        from_dict({"deploy": {"keep_releases": value}, "targets": {"factory": {}}})
+
+
+# ---------------------------------------------------------------- pinned dependencies
+@pytest.mark.parametrize("pinned", [True, False])
+def test_default_build_uses_the_constraints_file_if_the_release_has_one(tmp_path, pinned):
+    if pinned:
+        (tmp_path / "constraints.txt").write_text("")
+    (tmp_path / "python3").write_text("#!/bin/sh\nmkdir -p .venv/bin\n"
+                                      "printf '#!/bin/sh\\necho \"$@\"' > .venv/bin/pip; chmod +x .venv/bin/pip\n")
+    (tmp_path / "python3").chmod(0o755)
+    out = subprocess.run(DeployConfig().build_cmd, shell=True, cwd=tmp_path, capture_output=True, text=True,
+                         check=True, env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"}).stdout
+    assert out.split() == ["install", "-q", "-e", "."] + (["-c", "constraints.txt"] if pinned else [])
+
+
+def test_every_dependency_is_pinned_within_its_bound():
+    """Run the command at the top of constraints.txt after changing a dependency in pyproject.toml."""
+    root = Path(__file__).parents[1]
+    project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
+    pins = dict(re.findall(r"^([a-z0-9-]+)==([\d.]+)", (root / "constraints.txt").read_text(), re.M))
+    for dep in project["dependencies"] + project["optional-dependencies"]["dev"]:
+        name, bound = dep.split(">=")
+        assert [int(n) for n in pins[name].split(".")] >= [int(n) for n in bound.split(".")], dep
+
+
 # ---------------------------------------------------------------- the web UI
 def test_status_endpoint(client):
     assert client.get("/deploy/status").status_code == 303                # sign in first
@@ -248,6 +380,28 @@ def test_factory_merge_says_it_is_redeploying(client, monkeypatch):
 def test_factory_merge_warns_when_no_supervisor_is_running(client, monkeypatch):
     r = merge_as_factory(client, monkeypatch)
     assert "err=Merged" in r.headers["location"] and "No%20supervisor" in r.headers["location"]
+
+
+def test_merge_requests_a_deploy_only_when_enabled(client, monkeypatch):
+    fx = client.fx
+    fx.cfg.targets["project"].is_factory = True
+    monkeypatch.setattr(merge, "_merge", lambda *a: "a" * 40)
+    fx.cfg.deploy.enabled = False
+    assert merge.merge_issue(fx, "project", "0001", "x", "human:admin") == "a" * 40
+    assert release.read_request(fx.cfg.data_dir) is None
+    fx.cfg.deploy.enabled = True
+    merge.merge_issue(fx, "project", "0001", "x", "human:admin")
+    assert release.read_request(fx.cfg.data_dir)["sha"] == "a" * 40
+
+
+def test_factory_merge_with_deploys_off(client, monkeypatch):
+    client.fx.cfg.deploy.enabled = False
+    write_status(client)
+    r = merge_as_factory(client, monkeypatch)
+    assert "msg=Merged" in r.headers["location"] and "Deploys%20are%20off" in r.headers["location"]
+    assert "redeploying" not in r.headers["location"] and "deploy_requested" not in client.get("/audit").text
+    page = client.get("/controls").text
+    assert "Deploys are off" in page and "disabled" not in page.split("Restart the factory")[0][-200:]
 
 
 def test_project_merge_does_not_mention_deploys(client, monkeypatch):

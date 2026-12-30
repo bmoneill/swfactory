@@ -172,9 +172,12 @@ def sandbox_env(env: dict) -> dict[str, str]:
 
 @dataclass
 class DeployConfig:
-    enabled: bool = False
+    enabled: bool = True             # false: a factory merge is not deployed (restarts from Controls still work)
     releases_dir: str = "releases"
-    build_cmd: str = "python3 -m venv .venv && .venv/bin/pip install -q -e ."
+    keep_releases: int = 0           # after a deploy, delete all but this many of the newest releases; 0 keeps all
+    # a release of an older commit has no constraints.txt: its dependencies are then not pinned
+    build_cmd: str = ("python3 -m venv .venv && .venv/bin/pip install -q -e . "
+                      "$(test ! -f constraints.txt || echo -c constraints.txt)")
     smoke_cmd: str = ".venv/bin/python -m factory.smoke"
     serve_cmd: str = ".venv/bin/python -m factory.cli serve"
     health_url: str = "http://127.0.0.1:8000/healthz"
@@ -273,6 +276,9 @@ def from_dict(raw: dict, base_dir: Path | None = None) -> Config:
     cfg.sandbox = _build(SandboxConfig, raw.get("sandbox", {}))
     cfg.sandbox.env = sandbox_env(cfg.sandbox.env)
     cfg.deploy = _build(DeployConfig, raw.get("deploy", {}))
+    keep = cfg.deploy.keep_releases
+    if not isinstance(keep, int) or isinstance(keep, bool) or keep < 0:
+        raise ValueError(f"deploy.keep_releases: must be a whole number >= 0, got {keep!r}")
     for name, t in raw.get("targets", {}).items():
         t = dict(t)
         ctx = _build(ContextConfig, t.pop("context", {}))

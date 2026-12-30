@@ -24,7 +24,7 @@ def merge_issue(fx, target: str, issue_id: str, reviewed_sha: str, actor: str) -
         reason = str(e)
         store.comment(issue_id, author=ORCHESTRATOR, kind="merge_failure", body=f"Merge failed: {reason}")
         raise MergeError(reason) from e
-    if fx.cfg.targets[target].is_factory:
+    if fx.cfg.targets[target].is_factory and fx.cfg.deploy.enabled:
         from ..deploy.release import request_deploy
         request_deploy(fx.cfg.data_dir, sha, by=actor)
     return sha
