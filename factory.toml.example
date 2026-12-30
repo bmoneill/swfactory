@@ -55,6 +55,8 @@ max_agent_issues_per_day = 10
 max_attempts = 3
 max_steps = 60
 retro_interval_hours = 24
+artifact_keep_days = 0       # delete the artifacts of merged and rejected issues' runs after this many days; 0 = keep
+delete_closed_branches = true  # delete the remote agent/* branches of merged and rejected issues; unset = keep
 
 [sandbox]
 kind = "docker"                  # "local" is unsandboxed and refuses to run without FACTORY_ALLOW_UNSAFE=1

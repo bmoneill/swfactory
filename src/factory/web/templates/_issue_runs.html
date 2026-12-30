@@ -10,6 +10,8 @@
       <span class="num">{{ r.cost|money }}</span>
       <a href="/runs/{{ r.id }}" title="{{ r.id }}">View run &rarr;</a>
     </span>
+    {% if r.rerun == issue.status.value and r.branch in ('', issue.head_sha) %}{% if r.rerun_requested %}<span class="mut sm">Starting again shortly</span>
+    {% elif 'issues.triage' in session.perms %}<form method="post" action="/runs/{{ r.id }}/rerun" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="sm">Run again</button></form>{% endif %}{% endif %}
   </div>
   {% if r.full %}<details class="raw" id="runsum-{{ r.id }}"><summary>Show full summary</summary><div class="raw-body"><pre>{{ r.full }}</pre></div></details>{% endif %}
 </li>{% endfor %}</ul>

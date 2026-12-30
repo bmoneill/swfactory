@@ -281,6 +281,16 @@ issues_repo = "i.git"
     assert f"[targets.project] code_repo = file://{tmp_path}/missing.git" in err and "issues_repo" not in err
 
 
+def test_works_from_a_directory_whose_git_link_is_broken(run, tmp_path, monkeypatch, capsys):
+    """The sandbox mounts a worktree whose .git names a directory that only exists on the host."""
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    (cwd / ".git").write_text("gitdir: /nonexistent/worktrees/x\n")
+    monkeypatch.chdir(cwd)
+    assert run("issue", "list") == 0, capsys.readouterr().err
+    assert run("serve") == 2 and "project.git: is empty" in capsys.readouterr().err  # it could read the repo
+
+
 def test_a_cloned_repo_is_not_contacted_at_startup(tmp_path):
     from factory.runtime import Factory, bootstrap_repos, check_remotes, unseeded_repos
     path = write_config(tmp_path)

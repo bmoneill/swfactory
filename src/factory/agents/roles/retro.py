@@ -45,7 +45,8 @@ def run(fx):
         left = [f["id"] for f in fx.db.list_feedback("new") if f["id"] in {x["id"] for x in fb}]
         if left:
             fx.db.set_feedback_status(left, "dismissed", retro_run_id=out.run_id, reason="reviewed by retro; no action")
-    fx.db.kv_set("retro.last", now())
+    if r.stop_reason in ("finish", "stopped"):  # a failed retro is still due; the scheduler tries it again
+        fx.db.kv_set("retro.last", now())
     fx.db.finish_run(out.run_id, outcome="ok" if r.stop_reason == "finish" else r.stop_reason,
                      summary=r.summary or r.error)
     return out

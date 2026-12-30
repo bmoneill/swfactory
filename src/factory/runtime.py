@@ -40,6 +40,12 @@ def bootstrap_repos(cfg: Config) -> None:
                 init_bare(url)
 
 
+def _heads(url: str) -> str:
+    """The branches of the repo at `url`. Run outside any checkout: git gives up at once in a directory whose .git
+    points nowhere, which is what a worktree looks like inside the sandbox."""
+    return git("ls-remote", "--heads", url, cwd="/")
+
+
 def check_remotes(cfg: Config) -> str:
     """Describe the repos the first start cannot read, or "". Repos that are already cloned are not contacted: a git
     host that is down for a while must not keep an existing install from starting."""
@@ -48,7 +54,7 @@ def check_remotes(cfg: Config) -> str:
         for key, url, kind in (("code_repo", t.code_repo, "code"), ("issues_repo", t.issues_repo, "issues")):
             if url and not (cfg.data_dir / kind / name / ".git").exists():
                 try:
-                    git("ls-remote", "--heads", url)
+                    _heads(url)
                 except GitError as e:
                     problems.append(f"  [targets.{name}] {key} = {url}\n    {' '.join(e.out.split())}")
     if not problems:
@@ -65,7 +71,7 @@ def unseeded_repos(fx: Factory) -> str:
         if repo.remote_head(repo.main):
             continue
         try:  # the clone is behind until the first run fetches
-            refs = git("ls-remote", "--heads", repo.remote)
+            refs = _heads(repo.remote)
         except GitError as e:
             problems.append(f"[targets.{name}] {repo.remote}: cannot read it: {' '.join(e.out.split())}")
             continue

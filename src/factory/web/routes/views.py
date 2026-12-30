@@ -418,6 +418,19 @@ async def stop_run(request: Request, run_id: str, session=Depends(require_perm("
     return RedirectResponse(f"/runs/{run_id}", status_code=303)
 
 
+@router.post("/runs/{run_id}/rerun")
+async def rerun(request: Request, run_id: str, session=Depends(require_perm("issues.triage"))):
+    """A human asks for a failed triage or review to run again now; the scheduler starts it on its next tick."""
+    await form(request, session)
+    db = request.app.state.fx.db
+    run = db.get_run(run_id)
+    if not run:
+        raise HTTPException(404, "no such run")
+    if not db.request_rerun(run_id):
+        return RedirectResponse(f"/runs/{run_id}", status_code=303)
+    return back(run["target"], run["issue_id"], msg="The run will start again shortly")
+
+
 @router.get("/runs/{run_id}/artifacts/{path:path}")
 def artifact(request: Request, run_id: str, path: str, session=Depends(require_user)):
     """Serve a file an agent's run produced. The file is untrusted (it came out of the sandbox), and this is the

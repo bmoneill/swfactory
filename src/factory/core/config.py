@@ -139,6 +139,8 @@ class OrchestratorConfig:
     retro_interval_hours: float = 24.0
     retro_feedback_threshold: int = 10
     retro_failure_threshold: int = 3
+    artifact_keep_days: float = 0    # delete a closed issue's run artifacts after this many days; 0 keeps them
+    delete_closed_branches: bool = False  # delete the remote agent/* branch of a merged or rejected issue
 
 
 @dataclass
