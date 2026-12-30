@@ -461,6 +461,15 @@ def test_restart_closes_runs_that_were_going(fx):
     assert st.get("0001").status == Status.BLOCKED
 
 
+def test_crashed_implement_run_is_finished(fx, monkeypatch):
+    st = fx.stores["project"]
+    st.create(title="accepted", body="b", actor=human("t"), status=Status.ACCEPTED)
+    _broken(monkeypatch, RuntimeError("boom"))
+    assert process_issue(fx, "project", "0001") == "blocked"
+    run = fx.db.latest_run("project", "0001", "implement")
+    assert run["status"] == "done" and run["outcome"] == "error" and "boom" in run["summary"]
+
+
 def test_database_from_before_reruns_is_migrated(tmp_path):
     import sqlite3
     path = tmp_path / "old.db"

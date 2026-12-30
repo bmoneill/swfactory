@@ -213,9 +213,13 @@ A loop in the web process (separate thread/asyncio task; can be split into its o
 
 1. Poll issue repos; index into SQLite.
 2. Claim next `accepted` issue per target (concurrency limit per target, default 1 for the factory target).
-3. Create a fresh worktree on a new branch from `main`; run Implement; run `test_cmd`; if red, loop up to N attempts feeding failures back.
-4. Push branch, record head SHA, move issue to `in_review` (or `blocked` with a failure summary).
+3. Create a fresh worktree on a new branch from `main`; run Implement; run `test_cmd`; if red, loop up to N attempts feeding failures back. A rework starts from the existing branch with current `main` merged in on the host; conflict markers are left for the agent to resolve.
+4. Push branch, record head SHA, move issue to `in_review` (or `blocked` with a failure summary). Only a run that called `finish`, left no conflict markers and added something to the branch is pushed. A model error blocks the issue at once; other attempts are used up first.
 5. Enforce budgets: max tokens/cost per run, per day, per target; max agent-created issues per day; kill switch in UI.
+6. Retry failed Triage, Review and Retro runs with growing delays read from the runs table. After the last retry a human can start a triage or review again from the issue page.
+7. Clean up: delete the `agent/*` branch of a merged or rejected issue if its head is still the recorded one, and the issue's run artifacts after `artifact_keep_days` (default: keep).
+
+At startup, runs that were still going are marked `interrupted` and their issues `blocked`.
 
 ### 4.4 Sandbox
 
@@ -276,7 +280,7 @@ runs/transcripts ──Retro agent──► issue in factory-issues (proposed)
 
 ## 7. Merge safety
 
-On *Approve & merge* the server: (1) checks the branch head SHA equals the SHA the human reviewed (agents may not push after review); (2) rebases/merges onto current `main` in a scratch worktree; (3) re-runs `test_cmd`; (4) fast-forwards `main` with the server's own git credentials; (5) commits `merged` plus `Head-SHA` trailer to the issues repo and triggers deploy if the target is `factory`. Any failure leaves the issue in `in_review` with the reason shown.
+On *Approve & merge* the server: (1) checks the branch head SHA equals the SHA the human reviewed (agents may not push after review); (2) rebases/merges onto current `main` in a scratch worktree; (3) re-runs `test_cmd`; (4) fast-forwards `main` with the server's own git credentials; (5) commits `merged` plus `Head-SHA` trailer to the issues repo and triggers deploy if the target is `factory`. Any failure leaves the issue in `in_review` with the reason shown. If the branch conflicts with `main`, *Request changes* has an agent resolve it (see §4.3).
 
 ## 8. Testing strategy
 
