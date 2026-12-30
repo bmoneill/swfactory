@@ -289,7 +289,15 @@ def test_conflict_resolved_with_the_branch_version_concludes_the_merge(env, tmp_
 
 
 # ---------------------------------------------------------------- clean-up of closed issues
-def test_branches_of_closed_issues_are_deleted(env, monkeypatch):
+def test_branches_of_closed_issues_are_kept_by_default(env):
+    fx, st, repos = env
+    issue = st.get("0001")
+    st.transition("0001", Status.REJECTED, actor=human("t"), reason="no")
+    Scheduler(fx).tick(wait=True)
+    assert git("rev-parse", issue.branch, cwd=repos / "p.git").strip() == issue.head_sha
+
+
+def test_branches_of_closed_issues_are_deleted_when_asked(env, monkeypatch):
     fx, st, repos = env
     script(monkeypatch, WRITE, call("finish", summary="done"))
     ids = [st.create(title=f"More {n}", body="x", actor=human("t"), status=Status.ACCEPTED).id for n in range(3)]
@@ -301,6 +309,7 @@ def test_branches_of_closed_issues_are_deleted(env, monkeypatch):
     moved = st.get(ids[1]).branch  # someone pushed to this one after it was recorded
     main = git("rev-parse", "main", cwd=repos / "p.git").strip()
     git("update-ref", f"refs/heads/{moved}", main, cwd=repos / "p.git")
+    fx.cfg.orchestrator.delete_closed_branches = True
     Scheduler(fx).tick(wait=True)
     left = git("branch", "--format=%(refname:short)", cwd=repos / "p.git").split()
     assert sorted(left) == sorted([moved, st.get(ids[2]).branch, "main"])

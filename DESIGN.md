@@ -217,7 +217,7 @@ A loop in the web process (separate thread/asyncio task; can be split into its o
 4. Push branch, record head SHA, move issue to `in_review` (or `blocked` with a failure summary). Only a run that called `finish`, left no conflict markers and added something to the branch is pushed. A model error blocks the issue at once; other attempts are used up first.
 5. Enforce budgets: max tokens/cost per run, per day, per target; max agent-created issues per day; kill switch in UI.
 6. Retry failed Triage, Review and Retro runs with growing delays read from the runs table. After the last retry a human can start a triage or review again from the issue page.
-7. Clean up: delete the `agent/*` branch of a merged or rejected issue if its head is still the recorded one, and the issue's run artifacts after `artifact_keep_days` (default: keep).
+7. Clean up after merged and rejected issues, if configured. `delete_closed_branches` deletes the issue's `agent/*` branch on the remote if its head is still the recorded one. `artifact_keep_days` deletes its run artifacts after that many days. By default both are kept.
 
 At startup, runs that were still going are marked `interrupted` and their issues `blocked`.
 

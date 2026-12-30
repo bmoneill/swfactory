@@ -141,13 +141,14 @@ class Scheduler:
                                  "reason": str(why)})
 
     def _clean_up(self, target: str, issues: list) -> None:
-        """Delete what merged and rejected issues no longer need: their branch on the remote and old artifacts. A
-        branch goes only if its head is the one recorded on the issue; anything else on it was not reviewed here."""
+        """Delete what merged and rejected issues no longer need, as far as the config asks for it: their branch on the
+        remote and old artifacts. A branch goes only if its head is the one recorded on the issue; anything else on it
+        was not reviewed here."""
         with self._lock:
             busy = {k[1:3] for k in self._inflight}
         closed = [i for i in issues if i.status in (Status.MERGED, Status.REJECTED) and (target, i.id) not in busy]
         repo = self.fx.repos[target]
-        heads = repo.agent_heads() if closed else {}
+        heads = repo.agent_heads() if closed and self.fx.cfg.orchestrator.delete_closed_branches else {}
         for i in closed:
             if not i.head_sha or heads.get(i.branch) != i.head_sha or (target, i.branch) in self._kept:
                 continue
