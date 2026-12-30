@@ -162,6 +162,8 @@ def cmd_release(args) -> int:
     from .deploy.supervisor import Supervisor
     sup = Supervisor(load_config(args.config), args.config)
     t = sup.cfg.targets[sup.cfg.factory_target]
+    from .vcs.git import resolve_commit
+    args.sha = resolve_commit(t.code_repo, args.sha)
     from .deploy.release import build_release
     dest = build_release(sup.cfg.deploy, t.code_repo, args.sha, sup.releases)
     sup._point_current(dest)

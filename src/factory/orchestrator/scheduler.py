@@ -1,6 +1,7 @@
 """Orchestrator loop. Work is derived from issue state (idempotent), not from a persisted queue."""
 from __future__ import annotations
 
+import fcntl
 import logging
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -24,6 +25,7 @@ class Scheduler:
         self._futures: list[Future] = []
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._data_lock = None  # open file, never closed: its lock ends with the process
 
     # ---- recovery
     def recover(self) -> None:
@@ -132,7 +134,18 @@ class Scheduler:
                 return
 
     # ---- background thread
+    def _claim_data_dir(self) -> None:
+        """One orchestrator per data directory: a second one would take the first one's running work for left over."""
+        f = open(self.fx.cfg.data_dir / "orchestrator.lock", "w")
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            f.close()
+            raise SystemExit(f"error: another factory is already running on {self.fx.cfg.data_dir}") from None
+        self._data_lock = f
+
     def start(self) -> None:
+        self._claim_data_dir()
         self.recover()
 
         def loop():

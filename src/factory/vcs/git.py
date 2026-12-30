@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 
 IDENTITY = {"GIT_AUTHOR_NAME": "Software Factory", "GIT_AUTHOR_EMAIL": "factory@localhost",
@@ -48,3 +49,14 @@ def git_ok(*args, cwd=None) -> bool:
 def init_bare(path: str | Path) -> None:
     Path(path).mkdir(parents=True, exist_ok=True)
     git("init", "--bare", "-b", "main", str(path))
+
+
+def resolve_commit(url: str, rev: str) -> str:
+    """The full sha of a commit, branch or tag as it is in the repo at `url` now. Releases are named after it: one
+    named after a branch would be found again later and rebuilt from the old commit."""
+    with tempfile.TemporaryDirectory(prefix="factory-resolve-") as d:
+        git("clone", "-q", "--bare", url, d)
+        for name in (f"refs/heads/{rev}^{{commit}}", f"{rev}^{{commit}}"):
+            if git_ok("rev-parse", "-q", "--verify", name, cwd=d):
+                return git("rev-parse", "--verify", name, cwd=d).strip()
+    raise GitError(("rev-parse", rev), 1, f"no commit, branch or tag {rev!r} in {url}")
