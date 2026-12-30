@@ -17,6 +17,22 @@ class RoleOutcome:
     result: AgentResult
 
 
+def record_note(fx, out: RoleOutcome, *, target: str, issue_id: str, role: str, head_sha: str = "") -> None:
+    """Post a triage or review note on its issue and finish the run. A run that did not complete is tried again
+    later (see Scheduler), so its note is not repeated if the issue's last comment already says the same."""
+    r, store = out.result, fx.stores[target]
+    if r.deferred:  # paused / daily cap: no note; the run is retried when the budget allows
+        fx.db.finish_run(out.run_id, outcome="deferred", summary=r.error)
+        return
+    done = r.stop_reason == "finish"
+    note = (r.summary if done else f"({role} did not complete: {r.stop_reason} {r.error})") or "(empty)"
+    last = store.comments(issue_id)[-1:]
+    if done or not last or (last[0].kind, last[0].body) != (role, note.strip()):
+        store.comment(issue_id, author=agent(role, out.run_id), body=note, kind=role, run=out.run_id)
+    fx.db.finish_run(out.run_id, outcome="ok" if done else r.stop_reason, summary=r.summary if done else r.error or note,
+                     head_sha=head_sha)
+
+
 def execute_role(fx, *, role: str, target: str, issue_id: str | None, root: Path | None, context: Context,
                  branch: str = "", allowed_targets: tuple[str, ...] = ()) -> RoleOutcome:
     t = fx.cfg.targets[target]
@@ -40,5 +56,6 @@ def execute_role(fx, *, role: str, target: str, issue_id: str | None, root: Path
                       allowed_targets=allowed_targets or (target,))
     result = run_agent(llm=fx.llm(role, target, run_id), system=prompt.system, user_message=context.user_message,
                        allowed=prompt.tools, ctx=ctx, max_steps=o.max_steps, record=record,
+                       max_tokens=fx.cfg.max_output_for(role),
                        should_stop=lambda: fx.db.stop_requested(run_id))
     return RoleOutcome(run_id, result)

@@ -24,7 +24,7 @@ def merge_issue(fx, target: str, issue_id: str, reviewed_sha: str, actor: str) -
         reason = str(e)
         store.comment(issue_id, author=ORCHESTRATOR, kind="merge_failure", body=f"Merge failed: {reason}")
         raise MergeError(reason) from e
-    if fx.cfg.targets[target].is_factory:
+    if fx.cfg.targets[target].is_factory and fx.cfg.deploy.enabled:
         from ..deploy.release import request_deploy
         request_deploy(fx.cfg.data_dir, sha, by=actor)
     return sha
@@ -48,7 +48,8 @@ def _merge(fx, target: str, issue_id: str, reviewed_sha: str, actor: str) -> str
                         f"Issue: {issue_id}\nHead-SHA: {head}", head)
         except GitError as e:
             repo.git_in(wt, "merge", "--abort", check=False)
-            raise MergeError(f"cannot merge cleanly onto {repo.main}: {e.out.strip()[:300]}")
+            raise MergeError(f"cannot merge cleanly onto {repo.main}: {e.out.strip()[:300]}\n"
+                             f"Request changes to merge {repo.main} into the branch and have an agent resolve it.")
         r = fx.sandbox(wt, target).run(t.test_cmd)              # (3) re-run tests on the merged result
         if r.exit_code != 0:
             raise MergeError(f"tests fail after merging onto {repo.main} (exit {r.exit_code}):\n{r.output[-3000:]}")

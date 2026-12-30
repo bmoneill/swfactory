@@ -27,7 +27,10 @@ _TOOL_TITLES = {"finish": "Finished the run", "give_feedback": "Left feedback", 
 
 _STOP_REASONS ={"budget": "Stopped: over budget", "llm_error": "Stopped: model error",
                  "step_limit": "Stopped: step limit reached",
-                 "stopped": "Stopped by a user"}
+                 "stopped": "Stopped by a user",
+                 "max_tokens": "Stopped: the model's reply was cut off",
+                 "refusal": "Stopped: the model refused",
+                 "context_window": "Stopped: the context window is full"}
 
 
 @dataclass

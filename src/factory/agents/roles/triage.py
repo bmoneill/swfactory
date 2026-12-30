@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-from ...core.models import agent
 from ...agents.context import ContextBuilder
-from .base import execute_role
+from .base import execute_role, record_note
 
 
 def run(fx, target: str, issue_id: str):
@@ -17,11 +16,5 @@ def run(fx, target: str, issue_id: str):
         ctx = ContextBuilder(fx.cfg.targets[target], wt, store, repo).build(
             issue, extra_task=extra, max_steps=fx.cfg.orchestrator.max_steps)
         out = execute_role(fx, role="triage", target=target, issue_id=issue_id, root=wt, context=ctx)
-    r = out.result
-    if r.deferred:  # paused / daily cap: no note; Db.has_run ignores deferred runs, so this is retried later
-        fx.db.finish_run(out.run_id, outcome="deferred", summary=r.error)
-        return out
-    note = r.summary if r.stop_reason == "finish" else f"(triage did not complete: {r.stop_reason} {r.error})"
-    store.comment(issue_id, author=agent("triage", out.run_id), body=note or "(empty)", kind="triage", run=out.run_id)
-    fx.db.finish_run(out.run_id, outcome="ok" if r.stop_reason == "finish" else r.stop_reason, summary=note)
+    record_note(fx, out, target=target, issue_id=issue_id, role="triage")
     return out

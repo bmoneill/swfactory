@@ -16,6 +16,7 @@
 .action .two form{display:grid}
 .action .two form input:not([type=hidden]){flex:none;width:100%}
 .action textarea{flex:1 1 100%}
+.edit{margin-top:.8rem}
 .question{background:var(--surface-2);border:1px solid var(--line);border-radius:var(--radius-s);padding:.6rem .85rem}
 @media(max-width:640px){.action .two{grid-template-columns:1fr}}
 .run-row{flex-wrap:wrap;align-items:flex-start}
@@ -48,7 +49,7 @@
 
 {% if issue.status.value == 'proposed' and 'issues.triage' in session.perms %}<div class="card action t-violet"><h3>{{ pill('Needs a decision', 'violet') }} Is this issue worth fixing?</h3>
 <div class="two">
-<form class="sub" method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/accept"><input type="hidden" name="csrf" value="{{ csrf }}">
+<form class="sub" method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/accept"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="rev" value="{{ rev }}">
 <input name="reason" placeholder="optional note"> <button class="success">Accept</button></form>
 <form class="sub" method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/reject"><input type="hidden" name="csrf" value="{{ csrf }}">
 <input name="reason" placeholder="reason (required)" required> <button class="danger">Reject</button></form></div></div>{% endif %}
@@ -62,6 +63,9 @@
 {% if issue.status.value == 'blocked' and 'issues.triage' in session.perms %}<div class="card action t-red"><h3>{{ pill('Blocked', 'red') }} This issue needs a human</h3>
 <div class="two"><form class="sub" method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/retry"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary">Re-queue</button></form>
 <form class="sub" method="post" action="/issues/{{ issue.target }}/{{ issue.id }}/reject"><input type="hidden" name="csrf" value="{{ csrf }}"><input name="reason" placeholder="reason" required> <button class="danger">Reject</button></form></div></div>{% endif %}
+{% if issue.status.value in ('accepted', 'changes_requested') and 'issues.triage' in session.perms %}<div class="card action t-gray"><h3>{{ pill('Queued', 'blue') }} An agent will pick this up</h3>
+<form method="post" action="{{ base }}/reject"><input type="hidden" name="csrf" value="{{ csrf }}">
+<input name="reason" placeholder="reason (required)" required> <button class="danger">Cancel issue</button></form></div>{% endif %}
 
 {% set body = issue.body|trim %}
 <div class="card">
@@ -69,6 +73,12 @@
 {% elif body|length > 600 or body.count('\n') > 10 %}<p class="prose prose-preview">{{ body|summarize(320) }}</p>
 <details class="raw" id="issue-body"><summary>Show full description</summary><div class="raw-body"><div class="prose">{{ body }}</div></div></details>
 {% else %}<div class="prose">{{ body }}</div>{% endif %}
+{% if can_edit %}<details class="raw" id="issue-edit"><summary>Edit issue</summary>
+<form method="post" action="{{ base }}/edit" class="edit"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="rev" value="{{ rev }}">
+<label class="field">Title<input name="title" value="{{ issue.title }}" required maxlength="200"{% if issue.branch %} readonly title="The branch is named after the title"{% endif %}></label>
+<label class="field">Description<textarea name="body" rows="10">
+{{ issue.body }}</textarea></label>
+<button class="primary">Save changes</button></form></details>{% endif %}
 </div>
 
 <div class="section"><h2>Runs</h2></div>
@@ -76,10 +86,13 @@
 
 <div class="section"><h2>Timeline</h2><span class="mut sm">Latest first</span></div>
 <div id="issue-timeline" data-live-src="{{ base }}/live/timeline" data-live-every="4000">{% include "_issue_timeline.html" %}</div>
+{% if can_comment %}<form method="post" action="{{ base }}/comment" class="card"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label class="field">Add a comment<textarea name="body" required placeholder="Agents read this when they next work on the issue"></textarea></label>
+<button class="primary">Comment</button></form>{% endif %}
 {% endblock %}
 {% block scripts %}<script>
 /* When the status changes under the viewer (e.g. a run finished and the issue moved to review), the action cards above are
-   stale: reload to refresh them, unless the person is typing, in which case offer a banner instead. */
+   stale: reload to refresh them, unless the person is typing or has typed something, in which case offer a banner instead. */
 (function () {
   var head = document.getElementById("issue-header");
   function key() { var k = head.querySelector("[data-status-key]"); return k ? k.getAttribute("data-status-key") : ""; }
@@ -87,7 +100,9 @@
   head.addEventListener("live:update", function () {
     if (key() === initial) return;
     var a = document.activeElement;
-    if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) {
+    var typed = Array.prototype.some.call(document.querySelectorAll("input:not([type=hidden]),textarea"),
+      function (e) { return e.value !== e.defaultValue; });
+    if (typed || a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) {
       if (!document.getElementById("stale-note")) {
         var n = document.createElement("div");
         n.id = "stale-note"; n.className = "flash warn";

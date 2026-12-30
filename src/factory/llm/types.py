@@ -1,6 +1,7 @@
 """Provider-neutral LLM types."""
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Literal, Union
 
@@ -32,7 +33,15 @@ class ToolResult:
     images: list[ImageBlock] = field(default_factory=list)
 
 
-Block = Union[TextBlock, ToolCall, ToolResult]
+@dataclass
+class ProviderBlock:
+    """Part of a reply that only the provider that wrote it understands, e.g. the model's signed reasoning. It goes
+    back to that provider unchanged and in the same place on every later request; other adapters skip it."""
+    provider: str
+    data: dict
+
+
+Block = Union[TextBlock, ToolCall, ToolResult, ProviderBlock]
 
 
 @dataclass
@@ -53,13 +62,16 @@ class Message:
         return [b for b in self.content if isinstance(b, ToolCall)]
 
     def to_dict(self) -> dict:
-        """JSON-safe form for run records. Image bytes are replaced by their size: a transcript is for reading."""
+        """JSON-safe form for run records. Image bytes and provider blocks (mostly ciphertext) are replaced by their
+        size: a transcript is for reading."""
         blocks = []
         for b in self.content:
             d = dict(vars(b))
             d["type"] = type(b).__name__
             if isinstance(b, ToolResult):
                 d["images"] = [{"media_type": i.media_type, "bytes": len(i.data) * 3 // 4} for i in b.images]
+            elif isinstance(b, ProviderBlock):
+                d["data"] = {"type": b.data.get("type"), "bytes": len(json.dumps(b.data))}
             blocks.append(d)
         return {"role": self.role, "content": blocks}
 
@@ -97,5 +109,8 @@ class Usage:
 @dataclass
 class LLMResponse:
     message: Message
-    stop_reason: str  # end_turn | tool_use | max_tokens
+    # end_turn | tool_use | max_tokens | refusal | context_window, or the provider's own word for anything else.
+    # Tool calls are only complete, and safe to run, with end_turn or tool_use.
+    stop_reason: str
     usage: Usage = field(default_factory=Usage)
+    detail: str = ""  # the provider's explanation of a refusal, if it gave one

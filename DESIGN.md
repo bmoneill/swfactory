@@ -33,12 +33,14 @@ protected_paths = []
 code_repo   = "/srv/repos/factory.git"
 issues_repo = "/srv/repos/factory-issues.git"
 test_cmd    = "pytest -q && python -m factory.smoke"
-protected_paths = ["src/factory/core/statemachine.py", "src/factory/web/auth.py",
-                   "src/factory/web/routes/accounts.py",
-                   "src/factory/web/mail.py", "src/factory/core/users.py",
-                   "src/factory/sandbox/", "src/factory/orchestrator/budget.py",
-                   "src/factory/agents/prompts/common.md",
-                   "src/factory/deploy/"]
+sandbox     = { image = "factory-sandbox-self:latest" }
+protected_paths = ["src/factory/core/statemachine.py", "src/factory/core/models.py",
+                   "src/factory/core/config.py", "src/factory/core/users.py",
+                   "src/factory/issues/store.py", "src/factory/orchestrator/merge.py",
+                   "src/factory/orchestrator/budget.py", "src/factory/vcs/",
+                   "src/factory/web/app.py", "src/factory/web/auth.py", "src/factory/web/mail.py",
+                   "src/factory/web/routes/", "src/factory/sandbox/", "docker/",
+                   "src/factory/agents/prompts/common.md", "src/factory/deploy/"]
 ```
 
 Remotes can be local bare repos, or GitHub/GitLab used as dumb git hosts. The factory needs only `clone/fetch/push/merge`; review happens in our own UI, so no forge API is required.
@@ -70,9 +72,10 @@ Reason: valid, reproducible   # required for reject / request-changes
 Run: r_20261209_0031          # optional
 Branch: agent/0042-fix-login  # optional
 Head-SHA: 3f9c2ab             # on in_review / merged
+Fields: title, body           # on edit
 ```
 
-The subject is human-readable; the trailers are the machine-readable record (git trailer syntax, readable with `git log --format=%(trailers)`). `IssueStore` is the only code that writes these commits, and it rejects a transition whose `Actor` class is not allowed by the state machine. The human-decision audit (who accepted, who merged, and the SHA they reviewed) is therefore just `git log --grep '^Action: transition'`. Commits to the issues repo are never rewritten or force-pushed.
+The subject is human-readable; the trailers are the machine-readable record (git trailer syntax, readable with `git log --format=%(trailers)`). `IssueStore` is the only code that writes these commits, and it rejects a transition whose `Actor` class is not allowed by the state machine. It collapses line breaks and control characters in the subject and in every trailer value to a space, so text from a user or an agent cannot forge a trailer. The human-decision audit (who accepted, who merged, and the SHA they reviewed) is therefore just `git log --grep '^Action: transition'`. Commits to the issues repo are never rewritten or force-pushed.
 
 ### State machine (`core/statemachine.py`)
 
@@ -101,7 +104,12 @@ Each transition declares which **actor class** may perform it (`human`, `orchest
 - `proposed → accepted|rejected`: `human` only (validity decision).
 - `in_progress → needs_info`: `agent`/`orchestrator` only (asks a clarifying question as a comment).
 - `needs_info → accepted`: `human` only (answering; the issue is re-queued with the answer in context).
+- `accepted|changes_requested → rejected`: `human` only, reason required (cancels queued work). The claim takes the same store lock, so either the cancel or the claim wins, never both.
 - `in_review → merged`: `human` only, performed by the server (see §7).
+
+A comment that explains a transition (a decision, an answer) is written under the same lock, and not at all if the transition is refused.
+
+Agents act on an issue's text, so changing it is gated too. Only a `human` may edit an issue, and only while it is `proposed`, `needs_info` or `blocked`, where a human must decide again before an agent acts on it. The author can edit their own issue while it is `proposed`; every other edit needs the triage permission. Accepting is refused if the title, description or human comments changed after the page was opened. The title is fixed once the issue has a branch, because the branch is named after it.
 
 Agent-created issues always enter as `proposed`. Admins creating an issue in the UI get a "create and accept" checkbox (creating it *is* their validity decision; recorded as such in the commit trailers: `Action: create`, `To: accepted`, `Actor: human:<user>`).
 
@@ -133,11 +141,11 @@ Provider-neutral types and a tiny protocol. The **tool-use loop lives in the age
 
 ```python
 @dataclass
-class Message:  role: Literal["user","assistant","tool"]; content: list[Block]   # text | tool_call | tool_result
+class Message:  role: Literal["user","assistant","tool"]; content: list[Block]   # text | tool_call | tool_result | provider
 @dataclass
 class ToolSpec: name: str; description: str; json_schema: dict
 @dataclass
-class LLMResponse: message: Message; stop_reason: str; usage: Usage            # tokens in/out, cost est.
+class LLMResponse: message: Message; stop_reason: str; usage: Usage; detail: str   # tokens in/out, cost est.
 
 class LLMClient(Protocol):
     def complete(self, *, system: str, messages: list[Message],
@@ -146,14 +154,15 @@ class LLMClient(Protocol):
 ```
 
 - `registry.py` maps `"anthropic:<model>"`, `"openai:<model>"`, `"fake:<script>"` to constructors; providers register via entry points so third-party packages can add more.
-- Config chooses a model **per role** (`triage = "openai:..."`, `implement = "anthropic:..."`).
+- Config chooses a model **per role** (`triage = "openai:..."`, `implement = "anthropic:..."`). `[max_output_tokens]` sets the longest reply per role.
+- A `ProviderBlock` carries reply content that only its own provider understands, such as signed thinking. The loop sends it back unchanged and other adapters skip it.
 - `FakeLLM` replays scripted/recorded transcripts. It powers unit tests and `factory.smoke`, so the whole factory is testable offline.
 - A unit test fails if anything outside `llm/providers/` imports a provider SDK. The built-in adapters use plain HTTP.
 - Retries/backoff, rate-limit handling and usage accounting live in a wrapper (`MeteredClient`) that feeds `budget.py`.
 
 ### 4.2 Agent loop and roles
 
-`agents/loop.py`: generic loop — call LLM → execute tool calls → append results → stop on `finish` tool, step limit, or budget exhaustion. Every step is persisted to the run log.
+`agents/loop.py`: generic loop — call LLM → execute tool calls → append results → stop on `finish` tool, step limit, or budget exhaustion. Tool calls in a reply that was cut off at the output limit are not run: the agent is told to take smaller steps, and the third cut-off reply in a row ends the run. A refusal or a full context window ends it at once. Every step is persisted to the run log.
 
 Tools: `run_command` and `run_tests` run in the sandbox. `read_file`, `list_dir`, `search`, `view_image`, `write_file` and `apply_patch` run on the host, confined to the run's worktree. The others are `post_plan` (a comment on the issue), `create_issue` (→ `proposed` only), `ask_question` (→ `needs_info`, §4.2.3), `give_feedback` (see §4.2.1), `dismiss_feedback` (Retro only) and `finish`. No tool can touch the issues state machine except `create_issue` and `ask_question`, and neither can reach `accepted` or `merged`.
 
@@ -209,7 +218,7 @@ Behaviors:
 - **Asking for clarification.** If the issue is too vague to act on safely, the agent calls `ask_question(text)`: it posts a comment and the issue moves to `needs_info`, the run ends without spending more budget, and the question shows in the UI as awaiting a human. When a human answers, the issue returns to `accepted` and is re-queued with the answer in context. Triage also flags missing information *before* a human accepts, to catch vague issues earlier.
 - **Transparency.** The exact assembled context (layer sizes, files included, truncations) is recorded in the run log. A bad outcome can then be classified as a context failure or a model failure. (Future work: show it to Retro, so that it can see which layers matter.)
 - **Learning.** `give_feedback(category="missing_context")` from any agent flows to Retro (§4.2.1), which can turn it into edits to `AGENTS.md`, `docs/`, or the context builder itself.
-- **Config**: per-target `[context]` section: `knowledge_files`, `max_tokens`, `include_similar_issues`, `code_map = "tree-sitter" | "ast" | "none"`.
+- **Config**: per-target `[context]` section: `knowledge_files`, `max_tokens`, `include_similar_issues`, `code_map = "ast" | "none"`.
 - **Tests**: unit tests for budget truncation order and determinism; the smoke test checks the context for a known fixture issue includes the expected layers.
 - **Not built yet**: that smoke test check. `tests/test_context.py` checks the layers today.
 
@@ -219,13 +228,17 @@ A loop in the web process (a thread with a worker pool; can be split into its ow
 
 1. Poll the issue repos and derive the work from issue state. Nothing is indexed or queued, so a tick can be repeated safely.
 2. Claim next `accepted` issue per target (concurrency limit per target, default 1 for the factory target).
-3. Create a fresh worktree on a new branch from `main`; run Implement; run `test_cmd`; if red, loop up to N attempts feeding failures back.
-4. Push branch, record head SHA, move issue to `in_review` (or `blocked` with a failure summary).
+3. Create a fresh worktree on a new branch from `main`; run Implement; run `test_cmd`; if red, loop up to N attempts feeding failures back. A rework starts from the existing branch with current `main` merged in on the host; conflict markers are left for the agent to resolve.
+4. Push branch, record head SHA, move issue to `in_review` (or `blocked` with a failure summary). Only a run that called `finish`, left no conflict markers and added something to the branch is pushed. A model error blocks the issue at once; other attempts are used up first.
 5. Enforce budgets: max tokens/cost per run, per day, per target; max agent-created issues per day; kill switch in UI.
+6. Retry failed Triage, Review and Retro runs with growing delays read from the runs table. After the last retry a human can start a triage or review again from the issue page.
+7. Clean up after merged and rejected issues, if configured. `delete_closed_branches` deletes the issue's `agent/*` branch on the remote if its head is still the recorded one. `artifact_keep_days` deletes its run artifacts after that many days. By default both are kept.
+
+At startup, runs that were still going are marked `interrupted` and their issues `blocked`.
 
 ### 4.4 Sandbox
 
-Tool execution runs in a Docker container with the worktree mounted, no network (or an allowlist for package mirrors), CPU/mem/time limits, and **no credentials**. LLM calls and git pushes happen in the host orchestrator, so keys never enter the container. `local.py` (unsandboxed) exists for tests only and refuses to start unless `FACTORY_ALLOW_UNSAFE=1`.
+Tool execution runs in a Docker container with the worktree mounted, no network (or an allowlist for package mirrors), CPU/mem/time limits, and **no credentials**. LLM calls and git pushes happen in the host orchestrator, so keys never enter the container. `test_cmd` also runs in a fresh worktree at merge (§7), so the image must contain everything it needs: `docker/sandbox.Dockerfile` is the generic image, `docker/factory.Dockerfile` the one for the factory target. Only the first and last part of a command's output is kept, and a command that prints more than 64 MB is killed. `local.py` (unsandboxed) exists for tests only and refuses to start unless `FACTORY_ALLOW_UNSAFE=1`.
 
 ### 4.4.1 Event hooks (`core/events.py`)
 
@@ -234,7 +247,7 @@ The one outbound integration seam. `IssueStore` calls an `on_event` callback aft
 - **Subscriptions:** event types, `attention` (the issue entered `proposed`, `needs_info`, `in_review` or `blocked`, or a cap was hit), or `to:<status>`.
 - **Payload:** `event, target, issue, title, from, to, actor, reason, run, head_sha, kind, attention, time, url`. Never the issue body or comments. `url` needs `server.public_url`.
 - **Trust:** hooks come only from human-owned config, run on the host with a minimal environment plus the hook's own `env`, and are outbound only: they cannot change issue state. Payload text is untrusted data and only ever travels on stdin.
-- **Failure:** best effort, at most once. A slow hook is killed (whole process group) at `timeout_seconds`; failures are logged to `hook_deliveries` (last 500, shown on Controls) and never block the store or the orchestrator.
+- **Failure:** best effort, at most once. A slow hook is killed (whole process group) at `timeout_seconds`; failures are logged to `hook_deliveries` (last 500, shown on Controls) and never block the store or the orchestrator. CLI commands and a stopping server wait for queued deliveries, for a limited time.
 
 ### 4.5 Web UI (`factory/web`)
 
@@ -243,13 +256,13 @@ FastAPI + Jinja2, with a few small scripts that refresh the live parts of a page
 - **Dashboard** — what waits for a human, recent issues, active runs, cost today.
 - **Issues** — one list across all targets; filter by target, status, origin (human/agent); search.
 - **New issue** — title, body, target, labels, optional "create and accept".
-- **Issue detail** — body, timeline (rendered from the issue's git history: transitions and comments, with actor and reason), runs and costs. Triage buttons when `proposed`: *Accept* / *Reject (reason required)*. When `needs_info`: the agent's question with an answer box that re-queues the issue.
-- **Review** (when `in_review`) — diff of branch vs `main`, test output, advisory agent review, protected-path warnings, run transcript link. Buttons: *Approve & merge*, *Request changes* (comment → back to `accepted`/in_progress with feedback), *Reject*.
+- **Issue detail** — body, timeline (rendered from the issue's git history: transitions and comments, with actor and reason), runs and costs. Triage buttons when `proposed`: *Accept* / *Reject (reason required)*. When `needs_info`: the agent's question with an answer box that re-queues the issue. When `accepted` or `changes_requested`: *Cancel issue (reason required)*. Comment and edit forms, subject to the edit rules in §3; commenting needs `issues.create`, plus `issues.triage` once an agent acts on the issue next (`accepted`, `changes_requested`, `in_progress`).
+- **Review** (when `in_review`) — diff of branch vs `main`, test output, advisory agent review, protected-path warnings, run transcript link. Buttons: *Approve & merge*, *Request changes* (comment → back to `accepted`/in_progress with feedback), *Reject*. One merge runs at a time per target, in a worker thread so the UI keeps answering. A second approval is refused, not queued, and so is any other decision on an issue that is being merged.
 - **Runs** — transcripts, token/cost, outcome.
 - **Controls** — pause/resume orchestrator, budgets, current deployed factory version, supervisor status and a restart button (`deploy.restart`; runs in progress are interrupted and their issues marked `blocked`), recent hook deliveries.
 - **Feedback**, **Users**, **Audit** and **Account** — see §4.2.1 and Auth below.
 
-Auth: users live in the `users` table (argon2 hashes); the config/env admin hash only seeds the first admin. Sign-in is password then an emailed 6-digit code (`[auth] two_factor`); the code is stored only as an HMAC, lives 10 minutes, works once and allows 5 tries. Admins create users with a generated temporary password that is emailed with a sign-in link (the admin never sees it) and must be changed at first sign-in. Permissions (`issues.create`, `issues.triage` = gate 1, `review.merge` = gate 2, `feedback.manage`, `controls.manage`, `deploy.restart`, `rollback`, `users.manage`) are checked on every request by a per-route dependency, and a test fails if any route lacks one. Sessions are signed HttpOnly SameSite=Strict cookies re-validated against the user row each request (disabling a user, resetting or changing a password ends their sessions; signing out revokes that session on the server), CSRF tokens on all POSTs, login rate limiting by IP and user, an audit log of security events (never secrets), default bind `127.0.0.1` (put behind a TLS reverse proxy for remote use). Agents have no web credentials and no network path to the admin endpoints.
+Auth: users live in the `users` table (argon2 hashes); the config/env admin hash only seeds the first admin. Sign-in is password then an emailed 6-digit code (`[auth] two_factor`); the code is stored only as an HMAC, lives 10 minutes, works once and allows 5 tries. Admins create users with a generated temporary password that is emailed with a sign-in link (the admin never sees it) and must be changed at first sign-in. Permissions (`issues.create`, `issues.triage` = gate 1, `review.merge` = gate 2, `feedback.manage`, `controls.manage`, `deploy.restart`, `users.manage`) are checked on every request by a per-route dependency, and a test fails if any route lacks one. Sessions are signed HttpOnly SameSite=Strict cookies (Secure when `server.public_url` is https; `[server] secure_cookies` overrides) re-validated against the user row each request (disabling a user, resetting or changing a password ends their sessions; signing out revokes that session on the server), CSRF tokens on all POSTs, login rate limiting by IP and user, an audit log of security events (never secrets). The data directory is private to the factory's user (mode 0700; the database, signing key and outbox files 0600). Default bind `127.0.0.1` (put behind a TLS reverse proxy for remote use). Agents have no web credentials and no network path to the admin endpoints.
 
 ## 5. Self-improvement loop
 
@@ -268,7 +281,7 @@ runs/transcripts ──Retro agent──► issue in factory-issues (proposed)
 
 - **Sources of improvement**: agent feedback (§4.2.1), failed/blocked runs, rejected reviews (human feedback is the highest-signal data), and issues humans file about the factory. (Future work: cost outliers.)
 - **Cheapest improvements first**: prompts and tool descriptions are markdown files, so many fixes are text-only diffs.
-- **Deploy** (`deploy/supervisor.py`, small and rarely changed): releases are checkouts in `releases/<sha>/`; `current` symlink points at the live one. After a factory merge the supervisor builds the new release, runs `factory.smoke`, restarts the service, polls `/healthz`, and reverts the symlink on failure. Last-known-good tag is kept in the factory repo. The server and supervisor talk through two files in `data/deploy/`: `request.json` (`deploy` or `restart`, one pending at a time, claimed by an atomic rename) and `status.json` (state and action plus a heartbeat thread, so the UI knows whether a supervisor is alive during long builds; the supervisor marks itself `queued` before claiming a request so the UI never sees a gap). A restart request is created with a hard link so it can never replace a pending deploy. Status messages are fixed text, never build output. A banner on every page polls `/deploy/status` and reloads when the release changes. Changes to `supervisor.py` take effect only when the supervisor itself is restarted by hand.
+- **Deploy** (`deploy/supervisor.py`, small and rarely changed): releases are checkouts in `releases/<sha>/`; `current` symlink points at the live one. After a factory merge the supervisor builds the new release, runs `factory.smoke`, restarts the service, polls `/healthz`, and reverts the symlink on failure. With `[deploy] enabled = false` a merge requests no deploy and the supervisor refuses one; restarts still work. `[deploy] keep_releases` prunes old releases after a successful deploy (0, the default, keeps all; the running release, the one before it and anything that is not an untouched release checkout are never deleted). The server and each build run in process groups of their own; on SIGTERM, SIGINT or SIGHUP the supervisor stops them, points `current` back at the previous release if the new one was not yet verified, and reports the deploy as failed. Last-known-good tag is kept in the factory repo. The server and supervisor talk through two files in `data/deploy/`: `request.json` (`deploy` or `restart`, one pending at a time, claimed by an atomic rename) and `status.json` (state and action plus a heartbeat thread, so the UI knows whether a supervisor is alive during long builds; the supervisor marks itself `queued` before claiming a request so the UI never sees a gap). A restart request is created with a hard link so it can never replace a pending deploy. Status messages are fixed text, never build output. A banner on every page polls `/deploy/status` and reloads when the release changes. Changes to `supervisor.py` take effect only when the supervisor itself is restarted by hand.
 - **Runaway prevention**: agent-created issues are always `proposed`, capped per day, de-duplicated by Triage, and need a human to accept. Retro is rate-limited and budgeted.
 
 ## 6. Trust boundary
@@ -284,7 +297,7 @@ runs/transcripts ──Retro agent──► issue in factory-issues (proposed)
 
 ## 7. Merge safety
 
-On *Approve & merge* the server: (1) checks the branch head SHA equals the SHA the human reviewed (agents may not push after review); (2) rebases/merges onto current `main` in a scratch worktree; (3) re-runs `test_cmd`; (4) fast-forwards `main` with the server's own git credentials; (5) commits `merged` plus `Head-SHA` trailer to the issues repo and triggers deploy if the target is `factory`. Any failure leaves the issue in `in_review` with the reason shown.
+On *Approve & merge* the server: (1) checks the branch head SHA equals the SHA the human reviewed (agents may not push after review); (2) rebases/merges onto current `main` in a scratch worktree; (3) re-runs `test_cmd`; (4) fast-forwards `main` with the server's own git credentials; (5) commits `merged` plus `Head-SHA` trailer to the issues repo and triggers deploy if the target is `factory`. Any failure leaves the issue in `in_review` with the reason shown. If the branch conflicts with `main`, *Request changes* has an agent resolve it (see §4.3).
 
 ## 8. Testing strategy
 

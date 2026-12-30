@@ -3,7 +3,7 @@ import itertools
 import pytest
 
 from factory.core.models import AGENT, HUMAN, ORCHESTRATOR, Status, actor_class
-from factory.core.statemachine import TRANSITIONS, TransitionError, check_create, check_transition
+from factory.core.statemachine import TRANSITIONS, TransitionError, check_create, check_edit, check_transition
 
 ACTORS = {HUMAN: "human:ben", AGENT: "agent:implement:r_1", ORCHESTRATOR: "orchestrator"}
 
@@ -25,9 +25,29 @@ def test_only_humans_reach_accepted_or_merged():
             assert classes == {HUMAN}, (frm, to)
 
 
-def test_reason_required():
+@pytest.mark.parametrize("frm", [Status.PROPOSED, Status.ACCEPTED, Status.CHANGES_REQUESTED])
+def test_reason_required(frm):
     with pytest.raises(TransitionError):
-        check_transition(Status.PROPOSED, Status.REJECTED, "human:ben", "  ")
+        check_transition(frm, Status.REJECTED, "human:ben", "  ")
+
+
+@pytest.mark.parametrize("frm", [Status.ACCEPTED, Status.CHANGES_REQUESTED])
+def test_only_a_human_cancels_queued_work(frm):
+    check_transition(frm, Status.REJECTED, "human:ben", "not wanted")
+    for a in ("agent:triage:r_1", "orchestrator"):
+        with pytest.raises(TransitionError):
+            check_transition(frm, Status.REJECTED, a, "not wanted")
+
+
+def test_edit_gate():
+    editable = {Status.PROPOSED, Status.NEEDS_INFO, Status.BLOCKED}
+    for s in Status:
+        for a in ACTORS.values():
+            if s in editable and a == "human:ben":
+                check_edit(s, a)
+            else:
+                with pytest.raises(TransitionError):
+                    check_edit(s, a)
 
 
 def test_create_gates():

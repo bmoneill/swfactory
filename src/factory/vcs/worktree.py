@@ -9,17 +9,31 @@ git discover one from the worktree.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import threading
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from .git import git
+from ..sandbox.base import SandboxError, confine
+from .git import GitError, git
+
+
+# What a human approves must be the whole change. These override host config and HARDENING's ignoreSubmodules, which
+# would leave a moved submodule out. Comparing two commits never runs git inside a submodule.
+DIFF_FLAGS = ("--ignore-submodules=none", "--submodule=short", "--no-ext-diff", "--no-textconv", "--no-color",
+              "--src-prefix=a/", "--dst-prefix=b/")
 
 
 class UnsafeWorktreeError(RuntimeError):
     """The worktree contains something the host refuses to hand to git (e.g. a nested repository)."""
+
+
+# which index stages an unmerged path has -> what happened (1: merge base, 2: this branch, 3: main)
+_CONFLICTS = {"123": "changed on both sides", "23": "added on both sides", "12": "deleted on main, changed here",
+              "13": "deleted here, changed on main"}
+_MARKER = re.compile(rb"^(<{7,}|>{7,}) ", re.M)
 
 
 class CodeRepo:
@@ -35,6 +49,10 @@ class CodeRepo:
                 git("clone", "-q", self.remote, str(self.path))
             git("config", "user.name", "Software Factory", cwd=self.path)
             git("config", "user.email", "factory@localhost", cwd=self.path)
+            # outranks every .gitattributes in the repo, where `-diff` would reduce a file to "Binary files differ"
+            info = self.path / ".git" / "info"
+            info.mkdir(exist_ok=True)
+            (info / "attributes").write_text("* !diff\n")
             self.work_dir.mkdir(parents=True, exist_ok=True)
 
     def sync(self) -> None:
@@ -127,14 +145,46 @@ class CodeRepo:
             raise UnsafeWorktreeError("refusing to commit: the workspace contains nested git repositories: "
                                       + ", ".join(nested))
         self.git_in(wt, "add", "-A")
-        if not self.git_in(wt, "status", "--porcelain").strip():
+        # a merge left open by merge_main is concluded even if its resolution equals what the branch already had
+        merging = self.git_in(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).strip()
+        if not merging and not self.git_in(wt, "status", "--porcelain").strip():
             return False
         self.git_in(wt, "commit", "-q", "-m", message)
         return True
 
+    def merge_main(self, wt: Path) -> dict[str, str]:
+        """Merge current main into the worktree's branch. Returns {} if that worked, else the conflicted paths and
+        what happened to each. The merge then stays open, with conflict markers in the files, until `commit_all`."""
+        try:
+            self.git_in(wt, "merge", "-q", "--ff", "--no-edit", self.main_ref)
+        except GitError:
+            stages: dict[str, str] = {}
+            for entry in self.git_in(wt, "ls-files", "-u", "-z").split("\0"):
+                info, _, path = entry.partition("\t")
+                if path:
+                    stages[path] = stages.get(path, "") + info.split()[2]
+            if not stages:  # it failed for another reason
+                raise
+            return {p: _CONFLICTS.get(s, "renamed differently on each side") for p, s in stages.items()}
+        return {}
+
+    def unresolved(self, wt: Path, paths) -> list[str]:
+        """Which of `paths` still contain conflict markers."""
+        found = []
+        for rel in paths:
+            try:
+                p = confine(wt, rel)
+            except SandboxError:
+                continue
+            if p.is_file() and _MARKER.search(p.read_bytes()):
+                found.append(rel)
+        return found
+
     def clean_untracked(self, wt: Path) -> None:
-        """Remove files that are neither committed nor ignored: build and test output, after a verification run
-        (everything the agent wrote was committed first). Keeps them from being swept into the next commit."""
+        """Remove files that are neither committed nor ignored, and undo changes to committed ones: build and test
+        output, after a verification run (everything the agent wrote was committed first). Keeps it from being swept
+        into the next commit, where it would pass for the agent's work."""
+        self.git_in(wt, "reset", "-q", "--hard")
         self.git_in(wt, "clean", "-fdq")
 
     def head(self, wt: Path) -> str:
@@ -146,12 +196,28 @@ class CodeRepo:
     def push(self, wt: Path, branch: str) -> None:
         self.git_in(wt, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
 
+    def agent_heads(self) -> dict[str, str]:
+        """The agent/* branches on the remote and their heads, as of the last fetch or push."""
+        out = git("for-each-ref", "--format=%(objectname) %(refname:lstrip=3)", "refs/remotes/origin/agent/",
+                  cwd=self.path)
+        return {b: sha for sha, b in (line.split(" ", 1) for line in out.splitlines())}
+
+    def delete_branch(self, branch: str, sha: str) -> None:
+        """Delete an agent branch on the remote, only if its head there is still `sha`."""
+        if not branch.startswith("agent/") or branch == self.main:
+            raise ValueError(f"not an agent branch: {branch}")
+        with self._lock:
+            git("push", "-q", f"--force-with-lease=refs/heads/{branch}:{sha}", "origin", f":refs/heads/{branch}",
+                cwd=self.path)
+
     def diff(self, branch: str) -> str:
-        return git("diff", f"{self.main_ref}...origin/{branch}", cwd=self.path)
+        return git("diff", *DIFF_FLAGS, f"{self.main_ref}...origin/{branch}", cwd=self.path)
 
     def changed_files(self, branch: str) -> list[str]:
-        out = git("diff", "--name-only", f"{self.main_ref}...origin/{branch}", cwd=self.path)
-        return [l for l in out.splitlines() if l]
+        """Every path the branch touches. A rename counts as both its old and its new path."""
+        out = git("diff", *DIFF_FLAGS, "--name-only", "--no-renames", "-z", f"{self.main_ref}...origin/{branch}",
+                  cwd=self.path)
+        return [p for p in out.split("\0") if p]
 
     def tracked_files(self, wt: Path) -> list[str]:
         return [l for l in self.git_in(wt, "ls-files").splitlines() if l]

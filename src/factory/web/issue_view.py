@@ -16,6 +16,7 @@ COMMENT_KINDS = {
     "triage": ("Triage", "teal"), "comment": ("Comment", "gray"),
 }
 SUMMARY_LIMIT = 200
+_RERUN_STATUS = {"triage": Status.PROPOSED.value, "review": Status.IN_REVIEW.value}
 
 
 def comment_kind(kind: str) -> tuple[str, str]:
@@ -35,7 +36,8 @@ def _text_block(text: str) -> dict:
 
 def is_live(issue, runs: list[dict]) -> bool:
     """True while the page can still change on its own: a run is going or the orchestrator owns the issue."""
-    return any(run_active(r) for r in runs) or issue.status in ACTIVE_STATUSES
+    return (any(run_active(r) for r in runs) or issue.status in ACTIVE_STATUSES
+            or any(r.get("rerun_requested") and r["rerun"] == issue.status.value for r in run_rows(runs)))
 
 
 def build_timeline(store, issue, runs: list[dict]) -> list[dict]:
@@ -65,7 +67,7 @@ def build_timeline(store, issue, runs: list[dict]) -> list[dict]:
                     and nxt.get("Actor") == actor and _same_text(nxt.get("Reason", ""), c.body)):
                 continue
         elif action == "edit":
-            e["title"] = "Edited"
+            e["title"] = f"edited the {' and '.join(t['Fields'].split(', '))}" if t.get("Fields") else "edited the issue"
         else:
             e["title"] = humanize(action) or "Update"
         entries.append(e)
@@ -77,9 +79,13 @@ def build_timeline(store, issue, runs: list[dict]) -> list[dict]:
 
 
 def run_rows(runs: list[dict]) -> list[dict]:
-    """Runs newest first (list_runs already orders them so), each with a one-line summary."""
-    rows = []
+    """Runs newest first (list_runs already orders them so), each with a one-line summary. `rerun` is set on a role's
+    latest run if that run did not complete: the issue status in which it can be started again."""
+    rows, seen = [], set()
     for r in sorted(runs, key=lambda r: (r["started"] or "", r["id"]), reverse=True):
         block = _text_block(r.get("summary") or "")
-        rows.append({**r, "line": block["summary"] or f"{role_label(r['role'])} run", "full": block["full"]})
+        failed = r["role"] not in seen and not run_active(r) and r.get("outcome") != "ok"
+        seen.add(r["role"])
+        rows.append({**r, "line": block["summary"] or f"{role_label(r['role'])} run", "full": block["full"],
+                     "rerun": _RERUN_STATUS.get(r["role"], "") if failed else ""})
     return rows

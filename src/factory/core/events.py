@@ -137,9 +137,15 @@ class EventBus:
             finally:
                 self._q.task_done()
 
-    def drain(self) -> None:
-        """Wait until everything queued has been delivered (tests, shutdown)."""
-        self._q.join()
+    def drain(self, timeout: float | None = None) -> bool:
+        """Wait until everything queued has been delivered (tests, shutdown, short-lived commands: deliveries run on
+        a daemon thread and die with the process). With a timeout, gives up after that many seconds."""
+        with self._q.all_tasks_done:  # Queue.join has no timeout
+            done = self._q.all_tasks_done.wait_for(lambda: not self._q.unfinished_tasks, timeout)
+            left = self._q.unfinished_tasks
+        if not done:
+            log.warning("gave up waiting for %d hook deliveries", left)
+        return done
 
     # ---- delivery
     def _env(self, h: HookConfig) -> dict[str, str]:

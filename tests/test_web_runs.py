@@ -229,3 +229,28 @@ def test_artifacts_listed_with_unchanged_links(client):
     html = client.get(f"/runs/{rid}").text
     assert f'href="/runs/{rid}/artifacts/shot.png"' in html and f'<img src="/runs/{rid}/artifacts/shot.png"' in html
     assert f'href="/runs/{rid}/artifacts/notes.txt"' in html and f'src="/runs/{rid}/artifacts/notes.txt"' not in html
+
+
+def test_failed_triage_can_be_run_again_from_the_issue_page(client):
+    from factory.core.models import human
+    db = client.fx.db
+    client.fx.stores["project"].create(title="t", body="b", actor=human("ben"))
+    login(client)
+    rid = db.create_run(target="project", issue_id="0001", role="triage", model="fake:x")
+    db.finish_run(rid, outcome="llm_error", summary="401: no API key")
+    html = client.get("/issues/project/0001").text
+    assert f'action="/runs/{rid}/rerun"' in html and "401: no API key" in html and "Model Error" in html
+    assert client.post(f"/runs/{rid}/rerun", data={"csrf": "wrong"}).status_code == 403
+    assert db.failed_runs("project", "0001", "triage")
+    csrf = re.search(r'name="csrf" value="([^"]+)"', html).group(1)
+    assert client.post("/runs/nope/rerun", data={"csrf": csrf}).status_code == 404
+    r = client.post(f"/runs/{rid}/rerun", data={"csrf": csrf})
+    assert r.status_code == 303 and r.headers["location"].startswith("/issues/project/0001?msg=")
+    assert not db.failed_runs("project", "0001", "triage")
+    page = client.get("/issues/project/0001/live/runs")
+    assert "Starting again shortly" in page.text and "/rerun" not in page.text and "x-live-done" not in page.headers
+    done = db.create_run(target="project", issue_id="0001", role="triage", model="fake:x")
+    db.finish_run(done, outcome="ok", summary="fine")
+    page = client.get("/issues/project/0001/live/runs")
+    assert "Starting again" not in page.text and "/rerun" not in page.text and page.headers["x-live-done"] == "1"
+    assert not db.request_rerun(done)

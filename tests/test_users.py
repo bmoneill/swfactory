@@ -1,7 +1,9 @@
 """Users, permissions, emailed invitations and email 2FA."""
 import json
+import os
 import re
 import sqlite3
+import stat
 import time
 
 import pytest
@@ -9,13 +11,13 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from factory.core.config import from_dict
-from factory.core.users import UserError, UserStore, normalize_email, normalize_username
+from factory.core.users import PERMS, ROLES, UserError, UserStore, normalize_email, normalize_username
 from factory.core.db import Db
 from factory.core.models import Status
 from factory.web import mail
-from factory.web.auth import hash_password
+from factory.web.auth import RateLimiter, hash_password
 from factory.web.mail import MailError, SmtpMailer
-from tests.test_web import last_code, login, make_client, outbox, token
+from tests.test_web import HTTPS, last_code, login, make_client, outbox, token
 
 
 @pytest.fixture
@@ -25,7 +27,7 @@ def client(tmp_path):
 
 def other(c):
     """A second browser on the same app."""
-    c2 = TestClient(c.app, follow_redirects=False)
+    c2 = TestClient(c.app, base_url=HTTPS, follow_redirects=False)
     c2.fx = c.fx
     return c2
 
@@ -147,6 +149,9 @@ def test_codes_are_rate_limited_per_user(client):
         assert r.status_code == 303
     r = client.post("/login", data={"username": "admin", "password": "pw", "csrf": token(client.get("/login").text)})
     assert r.status_code == 429 and len(outbox(client)) == 5
+    client.app.state.auth.mail_limiter = RateLimiter()
+    r = client.post("/login", data={"username": "admin", "password": "pw", "csrf": token(r.text)})
+    assert r.headers["location"] == "/login/verify"     # the refusal page carries a working form
 
 
 def test_a_refused_resend_leaves_the_sent_code_working(client):
@@ -182,13 +187,15 @@ def test_a_resent_code_gets_its_full_lifetime(client, monkeypatch):
 
 def test_failed_passwords_from_elsewhere_do_not_lock_out_the_real_user(client):
     for i in range(6):                                   # someone guessing from many addresses
-        attacker = TestClient(client.app, follow_redirects=False, client=(f"10.0.0.{i}", 1))
+        attacker = TestClient(client.app, base_url=HTTPS, follow_redirects=False, client=(f"10.0.0.{i}", 1))
         attacker.post("/login", data={"username": "admin", "password": "guess",
                                       "csrf": token(attacker.get("/login").text)})
-    attacker = TestClient(client.app, follow_redirects=False, client=("10.0.1.1", 1))
+    attacker = TestClient(client.app, base_url=HTTPS, follow_redirects=False, client=("10.0.1.1", 1))
     r = attacker.post("/login", data={"username": "admin", "password": "guess",
                                       "csrf": token(attacker.get("/login").text)})
     assert r.status_code == 429                          # wrong passwords for the account are still refused
+    r = attacker.post("/login", data={"username": "admin", "password": "pw", "csrf": token(r.text)})
+    assert r.headers["location"] == "/login/verify"     # that page's form still takes the right password
     assert login(client).headers["location"] == "/"     # the right password still reaches the emailed code
     assert client.get("/").status_code == 200
 
@@ -196,7 +203,7 @@ def test_failed_passwords_from_elsewhere_do_not_lock_out_the_real_user(client):
 def test_without_2fa_the_per_user_limit_still_holds(client):
     client.app.state.auth.cfg.two_factor = "off"
     for i in range(5):
-        attacker = TestClient(client.app, follow_redirects=False, client=(f"10.0.0.{i}", 1))
+        attacker = TestClient(client.app, base_url=HTTPS, follow_redirects=False, client=(f"10.0.0.{i}", 1))
         attacker.post("/login", data={"username": "admin", "password": "guess",
                                       "csrf": token(attacker.get("/login").text)})
     assert login(client).status_code == 429             # no second factor to fall back on
@@ -441,6 +448,26 @@ def test_permission_changes_apply_immediately(client):
     assert bob.post("/controls/pause", data={"csrf": csrf, "paused": "0"}).status_code == 403
 
 
+def test_stored_permissions_that_no_longer_exist_are_ignored(client):
+    login(client)
+    users = client.app.state.auth.users
+    stored = {"admin": [*PERMS, "rollback"], "op": [*ROLES["operator"], "rollback"],
+              "cust": ["deploy.restart", "rollback"]}
+    for name in ("op", "cust"):
+        users.create(name, f"{name}@example.com", [], password_hash="x", created_by="t")
+    with client.fx.db._c() as c:                         # rows as written when "rollback" was a permission
+        for name, perms in stored.items():
+            c.execute("UPDATE users SET perms=? WHERE username=?", (json.dumps(perms), name))
+    assert [(u.username, u.role) for u in users.list()] == [("admin", "admin"), ("cust", "custom"), ("op", "operator")]
+    assert users.by_name("cust").perms == {"deploy.restart"} and users.by_name("admin").perms == set(PERMS)
+    page = client.get("/users/cust").text
+    assert "Restart the factory" in page and "rollback" not in page
+    r = client.post("/users/cust/access", data={"csrf": token(page), "role": "custom", "perm_deploy.restart": "1",
+                                                "perm_rollback": "1"})   # a form opened before the upgrade
+    assert "msg=" in r.headers["location"] and users.by_name("cust").perms == {"deploy.restart"}
+    assert client.get("/account").status_code == 200
+
+
 def test_disabling_a_user_ends_their_session(client):
     login(client)
     bob = ready_user(client)
@@ -567,6 +594,65 @@ def test_validation_helpers():
             normalize_email(bad)
 
 
+def _mode(path):
+    return stat.S_IMODE(os.stat(path).st_mode)
+
+
+def test_secret_files_are_private_from_the_first_byte(tmp_path, monkeypatch):
+    monkeypatch.setattr(os, "chmod", lambda *a, **k: pytest.fail("a new file must not need a chmod"))
+    old = os.umask(0o022)
+    try:
+        c = make_client(tmp_path)
+        login(c)
+        d = c.fx.cfg.data_dir
+        with c.fx.db._c() as con:                        # an open connection, so that -wal and -shm exist
+            con.execute("INSERT INTO kv VALUES('k', 'v')")
+            db_files = sorted(d.glob("factory.db*"))
+            assert [p.name for p in db_files] == ["factory.db", "factory.db-shm", "factory.db-wal"]
+            assert [_mode(p) for p in db_files] == [0o600] * 3
+    finally:
+        os.umask(old)
+    assert _mode(d) == _mode(d / "outbox") == 0o700 and _mode(d / "secret_key") == 0o600
+    assert [_mode(p) for p in (d / "outbox").iterdir()] == [0o600]
+
+
+def test_existing_installs_are_tightened_on_start(tmp_path):
+    c = make_client(tmp_path)
+    d = c.fx.cfg.data_dir
+    key = (d / "secret_key").read_text()
+    for p, mode in ((d, 0o755), (d / "factory.db", 0o644), (d / "secret_key", 0o644)):
+        p.chmod(mode)
+    c = make_client(tmp_path)
+    assert [_mode(p) for p in (d, d / "factory.db", d / "secret_key")] == [0o700, 0o600, 0o600]
+    assert (d / "secret_key").read_text() == key and login(c).headers["location"] == "/"
+
+
+def test_modes_that_cannot_be_changed_are_a_warning(tmp_path, monkeypatch, caplog):
+    make_client(tmp_path)
+    (tmp_path / "d").chmod(0o755)
+    (tmp_path / "d" / "factory.db").chmod(0o644)
+
+    def refuse(*a, **k):
+        raise PermissionError(1, "Operation not permitted")
+    with monkeypatch.context() as m:
+        m.setattr(os, "chmod", refuse)
+        assert login(make_client(tmp_path)).headers["location"] == "/"
+    assert "factory.db private to this user: Operation not permitted" in caplog.text
+    caplog.clear()
+    uid = os.geteuid()
+    monkeypatch.setattr(os, "geteuid", lambda: uid + 1)
+    assert login(make_client(tmp_path)).headers["location"] == "/"
+    assert "belongs to another user" in caplog.text and _mode(tmp_path / "d") == 0o755
+
+
+def test_an_empty_secret_key_file_is_replaced(tmp_path):
+    make_client(tmp_path)
+    key = tmp_path / "d" / "secret_key"
+    key.write_text("")
+    make_client(tmp_path)
+    assert len(key.read_text()) >= 48 and _mode(key) == 0o600
+
+
 def test_store_code_checks_are_attempt_counted():
     store = UserStore(Db(":memory:"), "secret")
     store.create("bob", "b@example.com", [], password_hash="x", created_by="t")
@@ -658,8 +744,9 @@ issues_repo = "{tmp_path}/i.git"
     assert run("list") == 0
     assert "bob\treviewer\tbob@example.com\tmust-change-password" in capsys.readouterr().out
     assert run("set-role", "bob", "--role", "viewer") == 0
-    assert run("set-role", "root") == 2                   # no silent default: root stays an admin
-    assert "--role is required" in capsys.readouterr().err
+    with pytest.raises(SystemExit):                       # no silent default: root stays an admin
+        run("set-role", "root")
+    assert "required: --role" in capsys.readouterr().err
     assert run("list") == 0 and "root\tadmin\t" in capsys.readouterr().out
     assert run("disable", "bob") == 0
     assert run("list") == 0 and "bob\tviewer\tbob@example.com\tdisabled" in capsys.readouterr().out

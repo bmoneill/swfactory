@@ -29,13 +29,20 @@ def _env(extra: dict | None = None) -> dict:
     return {**env, **IDENTITY, "GIT_TERMINAL_PROMPT": "0", "GIT_EDITOR": "true", **(extra or {})}
 
 
+def _text(raw: bytes) -> str:
+    """Decode output without touching line endings: text mode would turn a lone CR inside a file into a line break.
+    Bytes that are not UTF-8 become U+FFFD instead of an error."""
+    return raw.decode("utf-8", "replace")
+
+
 def git(*args, cwd: str | Path | None = None, check: bool = True, input: str | None = None,
         env: dict | None = None) -> str:
-    p = subprocess.run(["git", *HARDENING, *map(str, args)], cwd=cwd, env=_env(env), input=input,
-                       capture_output=True, text=True)
+    p = subprocess.run(["git", *HARDENING, *map(str, args)], cwd=cwd, env=_env(env),
+                       input=None if input is None else input.encode(), capture_output=True)
+    out, err = _text(p.stdout), _text(p.stderr)
     if check and p.returncode != 0:
-        raise GitError(args, p.returncode, p.stderr + p.stdout)
-    return p.stdout if check else p.stdout + p.stderr
+        raise GitError(args, p.returncode, err + out)
+    return out if check else out + err
 
 
 def git_ok(*args, cwd=None) -> bool:

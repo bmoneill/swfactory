@@ -8,6 +8,8 @@ from contextlib import contextmanager
 from datetime import datetime, UTC
 from pathlib import Path
 
+from .files import private_file, restrict
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs(
   id TEXT PRIMARY KEY, target TEXT, issue_id TEXT, role TEXT, model TEXT,
@@ -50,6 +52,10 @@ CREATE TABLE IF NOT EXISTS hook_deliveries(
 """
 HOOK_DELIVERIES_KEEP = 500
 
+# Outcomes that settle a triage or review: it is still running, it completed, or a user stopped it. Any other one
+# (a model error, the step limit, ...) is a failed run, which is tried again.
+SETTLED = ("", "ok", "stopped")
+
 FEEDBACK_CATEGORIES = ("tool_problem", "prompt_unclear", "missing_context",
                        "slow_or_costly", "process", "suggestion", "other")
 
@@ -67,6 +73,9 @@ class Db:
         self.path = str(path)
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+            private_file(Path(self.path))  # it holds password hashes; sqlite gives -wal and -shm the same mode
+            for suffix in ("-wal", "-shm"):
+                restrict(Path(self.path + suffix))
         self._lock = threading.RLock()
         self._mem = sqlite3.connect(":memory:", check_same_thread=False) if self.path == ":memory:" else None
         with self._c() as c:
@@ -74,6 +83,8 @@ class Db:
             cols = {r["name"] for r in c.execute("PRAGMA table_info(runs)")}
             if "stop_requested" not in cols:  # migration for databases created before run stopping existed
                 c.execute("ALTER TABLE runs ADD COLUMN stop_requested INTEGER DEFAULT 0")
+            if "rerun_requested" not in cols:  # likewise, before failed runs could be started again
+                c.execute("ALTER TABLE runs ADD COLUMN rerun_requested INTEGER DEFAULT 0")
 
     @contextmanager
     def _c(self):
@@ -153,6 +164,18 @@ class Db:
             c.execute("UPDATE runs SET status='done', outcome=?, summary=?, head_sha=?, test_output=?, finished=? "
                       "WHERE id=?", (outcome, summary, head_sha, test_output, now(), run_id))
 
+    def close_running(self, outcome: str, summary: str, *, target: str | None = None, issue_id: str = "",
+                      role: str = "") -> int:
+        """Finish runs still marked running that nothing works on any more: all of them, or with `target` one job's.
+        Returns how many there were."""
+        q, args = ("UPDATE runs SET status='done', outcome=?, summary=?, finished=? WHERE status='running'",
+                   [outcome, summary, now()])
+        if target is not None:
+            q += " AND target=? AND issue_id=? AND role=?"
+            args += [target, issue_id, role]
+        with self._c() as c:
+            return c.execute(q, args).rowcount
+
     def request_stop(self, run_id: str) -> bool:
         """Ask a running run to stop at its next step boundary. False if it is not running."""
         with self._c() as c:
@@ -163,6 +186,13 @@ class Db:
         with self._c() as c:
             r = c.execute("SELECT stop_requested FROM runs WHERE id=?", (run_id,)).fetchone()
         return bool(r and r["stop_requested"])
+
+    def request_rerun(self, run_id: str) -> bool:
+        """Ask for a triage or review that did not complete to run again now. False if this run is not one."""
+        with self._c() as c:
+            cur = c.execute("UPDATE runs SET rerun_requested=1 WHERE id=? AND status='done' "
+                            "AND role IN ('triage','review') AND outcome!='ok'", (run_id,))
+            return cur.rowcount == 1
 
     def get_run(self, run_id: str) -> dict | None:
         with self._c() as c:
@@ -193,14 +223,32 @@ class Db:
         return (r["target"], r["issue_id"] or "") if r else None
 
     def has_run(self, target: str, issue_id: str, role: str, head_sha: str | None = None) -> bool:
-        """True if such a run exists, except runs deferred for budget (those are retried later)."""
-        q, args = ("SELECT 1 FROM runs WHERE target=? AND issue_id=? AND role=? AND COALESCE(outcome,'')!='deferred'",
+        """True if such a run is going or settled the matter. Failed runs, and runs deferred for budget, do not
+        count: they are retried later (see failed_runs)."""
+        return any(self._settled(r) for r in self._role_runs(target, issue_id, role, head_sha))
+
+    def failed_runs(self, target: str, issue_id: str, role: str, head_sha: str | None = None) -> list[dict]:
+        """The role's latest runs that did not complete, newest first, back to the last one that did or to the last
+        one a human asked to run again."""
+        out = []
+        for r in self._role_runs(target, issue_id, role, head_sha):
+            if r["rerun_requested"] or self._settled(r):
+                break
+            out.append(r)
+        return out
+
+    @staticmethod
+    def _settled(r: dict) -> bool:
+        return (r["outcome"] or "") in SETTLED and not r["rerun_requested"]
+
+    def _role_runs(self, target: str, issue_id: str, role: str, head_sha: str | None) -> list[dict]:
+        q, args = ("SELECT id, outcome, finished, rerun_requested FROM runs WHERE target=? AND issue_id=? AND role=?",
                    [target, issue_id, role])
         if head_sha is not None:
             q += " AND branch=?"  # review runs record the reviewed head sha in `branch`
             args.append(head_sha)
         with self._c() as c:
-            return c.execute(q + " LIMIT 1", args).fetchone() is not None
+            return [dict(r) for r in c.execute(q + " ORDER BY rowid DESC", args).fetchall()]
 
     def latest_run(self, target: str, issue_id: str, role: str) -> dict | None:
         runs = self.list_runs(target=target, issue_id=issue_id, role=role, limit=1)
@@ -228,6 +276,17 @@ class Db:
         with self._c() as c:
             r = c.execute("SELECT path,size,sha256 FROM artifacts WHERE run_id=? AND path=?", (run_id, path)).fetchone()
         return dict(r) if r else None
+
+    def artifact_runs(self, target: str, before: str) -> list[dict]:
+        """Runs of `target` finished before the timestamp that still have artifacts."""
+        with self._c() as c:
+            return [dict(r) for r in c.execute(
+                "SELECT id, issue_id FROM runs WHERE target=? AND finished<? "
+                "AND id IN (SELECT run_id FROM artifacts)", (target, before)).fetchall()]
+
+    def delete_artifacts(self, run_id: str) -> None:
+        with self._c() as c:
+            c.execute("DELETE FROM artifacts WHERE run_id=?", (run_id,))
 
     def add_step(self, run_id: str, idx: int, kind: str, payload) -> int:
         with self._c() as c:
