@@ -354,3 +354,118 @@ def test_cached_reads_are_recorded_and_cheaper():
     t = db.run_totals("r1")
     assert t["tokens_in"] == 20_250  # cached tokens still count toward the run's token cap
     assert t["cost"] == pytest.approx((50 * 2.0 + 10 * 10.0 + 200 * 2.5 + 20_000 * 0.10) / 1e6)
+
+
+# ---------------------------------------------------------------- failed advisory runs
+
+def _age_runs(fx, seconds):
+    from datetime import datetime, timedelta, UTC
+    ts = (datetime.now(UTC) - timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with fx.db._c() as c:
+        c.execute("UPDATE runs SET finished=? WHERE finished IS NOT NULL", (ts,))
+
+
+def _broken(monkeypatch, exc):
+    from factory.llm.providers import fake
+
+    def step(*a):
+        raise exc
+    monkeypatch.setitem(fake.SCRIPTS, "default", lambda: fake.FakeLLM(step))
+
+
+def test_failed_triage_is_retried_with_growing_delays_then_given_up(fx, monkeypatch):
+    st = fx.stores["project"]
+    st.create(title="proposed", body="b", actor=human("t"))
+    _broken(monkeypatch, LLMError("401: no API key"))
+    assert Scheduler(fx).tick(wait=True) == 1
+    assert Scheduler(fx).tick(wait=True) == 0  # a restart does not start it over
+    for wait in (60, 300, 1500, 7500, 37500):
+        _age_runs(fx, wait - 20)
+        assert Scheduler(fx).tick(wait=True) == 0
+        _age_runs(fx, wait + 1)
+        assert Scheduler(fx).tick(wait=True) == 1
+    _age_runs(fx, 10**7)
+    assert Scheduler(fx).tick(wait=True) == 0
+    assert [c.kind for c in st.get("0001").comments] == ["triage"]  # the same failure is noted once
+    monkeypatch.undo()
+    last = fx.db.latest_run("project", "0001", "triage")
+    assert "401: no API key" in last["summary"] and fx.db.request_rerun(last["id"])
+    assert Scheduler(fx).tick(wait=True) == 1
+    assert fx.db.has_run("project", "0001", "triage") and Scheduler(fx).tick(wait=True) == 0
+
+
+def test_a_failure_that_cost_a_whole_run_is_retried_once(fx):
+    fx.stores["project"].create(title="proposed", body="b", actor=human("t"))
+    fx.budget.set_limit("max_cost_per_run", 0)
+    for started in (1, 1, 0):
+        assert Scheduler(fx).tick(wait=True) == started
+        _age_runs(fx, 10**7)
+
+
+@pytest.mark.parametrize("outcome", ["max_tokens", "refusal", "context_window", "some_new_reason"])
+def test_any_other_outcome_is_a_failure_and_is_retried_once(fx, outcome):
+    fx.stores["project"].create(title="proposed", body="b", actor=human("t"))
+    sch = Scheduler(fx)
+    for may_run in (True, False):
+        rid = fx.db.create_run(target="project", issue_id="0001", role="triage", model="m")
+        fx.db.finish_run(rid, outcome=outcome)
+        assert not fx.db.has_run("project", "0001", "triage") and not sch._may_run("triage", "project", "0001")
+        _age_runs(fx, 10**7)
+        assert sch._may_run("triage", "project", "0001") is may_run
+
+
+def test_role_that_crashes_is_recorded_and_retried(fx, monkeypatch):
+    fx.stores["project"].create(title="proposed", body="b", actor=human("t"))
+    _broken(monkeypatch, RuntimeError("boom"))  # inside the run
+    sch = Scheduler(fx)
+    assert sch.tick(wait=True) == 1
+    with monkeypatch.context() as m:            # before there is a run
+        m.setattr(triage, "run", lambda *a: (_ for _ in ()).throw(RuntimeError("no main branch")))
+        _age_runs(fx, 61)
+        assert sch.tick(wait=True) == 1
+    runs = fx.db.list_runs(role="triage")
+    assert [(r["status"], r["outcome"], r["summary"]) for r in runs] == [
+        ("done", "error", "RuntimeError: no main branch"), ("done", "error", "RuntimeError: boom")]
+    assert all(r["finished"] for r in runs)
+
+
+def test_deferred_run_does_not_restart_on_every_tick(fx):
+    fx.stores["project"].create(title="proposed", body="b", actor=human("t"))
+    rid = fx.db.create_run(target="project", issue_id="0001", role="triage", model="m")
+    fx.db.finish_run(rid, outcome="deferred")
+    assert Scheduler(fx).tick(wait=True) == 0
+    _age_runs(fx, 301)
+    assert Scheduler(fx).tick(wait=True) == 1
+
+
+def test_failed_retro_stays_due_and_waits(fx, monkeypatch):
+    for n in range(10):
+        fx.db.add_feedback(run_id="r", role="implement", target="project", issue_id="", category="other", text=f"t{n}")
+    _broken(monkeypatch, LLMError("500"))
+    sch = Scheduler(fx)
+    assert sch.tick(wait=True) == 1 and fx.db.kv_get("retro.last") is None
+    assert sch.retro_due() and sch.tick(wait=True) == 0
+    monkeypatch.undo()
+    _age_runs(fx, 61)
+    assert sch.tick(wait=True) == 1 and fx.db.kv_get("retro.last") and not fx.db.list_feedback("new")
+
+
+def test_restart_closes_runs_that_were_going(fx):
+    st = fx.stores["project"]
+    st.create(title="accepted", body="b", actor=human("t"), status=Status.ACCEPTED)
+    st.transition("0001", Status.IN_PROGRESS, actor="orchestrator")
+    rid = fx.db.create_run(target="project", issue_id="0001", role="implement", model="m")
+    Scheduler(fx).recover()
+    run = fx.db.get_run(rid)
+    assert run["status"] == "done" and run["outcome"] == "interrupted" and run["finished"]
+    assert st.get("0001").status == Status.BLOCKED
+
+
+def test_database_from_before_reruns_is_migrated(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    Db(path)
+    with sqlite3.connect(path) as c:
+        c.execute("ALTER TABLE runs DROP COLUMN rerun_requested")
+        c.execute("INSERT INTO runs(id,target,issue_id,role,status,outcome) VALUES('r_1','p','1','triage','done','ok')")
+    assert Db(path).has_run("p", "1", "triage")

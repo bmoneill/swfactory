@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import shutil
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ..sandbox.base import SandboxError, confine
@@ -70,6 +71,21 @@ def collect(fx, target: str, run_id: str, wt: Path) -> tuple[list[dict], list[st
     if notes:
         log.warning("run %s: %s", run_id, "; ".join(notes[:5]))
     return kept, notes
+
+
+def prune(fx, target: str, closed: set[str]) -> None:
+    """Delete the artifacts of these closed issues' runs once they are older than `artifact_keep_days` (0 = never).
+    Open issues keep theirs: a human may still have to look at them."""
+    days = fx.cfg.orchestrator.artifact_keep_days
+    if days <= 0:
+        return
+    before = (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for run in fx.db.artifact_runs(target, before):
+        if run["issue_id"] in closed:
+            d = artifact_dir(fx.cfg.data_dir, run["id"])
+            if d.exists():
+                shutil.rmtree(d)
+            fx.db.delete_artifacts(run["id"])  # last: a failure above is tried again
 
 
 def describe(a: dict) -> dict:
