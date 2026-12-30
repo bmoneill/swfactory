@@ -35,7 +35,7 @@
 
 <div class="card ctl-status {{ 't-amber' if paused else 't-green' }}">
  <div class="big"><span class="dot"></span><div><h2>{{ 'Paused' if paused else 'Running' }}</h2>
- <p>{% if paused %}Agents will not start new work. Runs already going will finish.{% else %}Agents pick up accepted issues as they arrive.{% endif %}</p></div></div>
+ <p>{% if paused %}Agents will not start new work. Runs already going stop before their next model call, and issues being implemented are marked blocked: re-queue them after you resume.{% else %}Agents pick up accepted issues as they arrive. Pausing also stops runs in progress; issues being implemented are marked blocked.{% endif %}</p></div></div>
  {% if 'controls.manage' in session.perms %}<form method="post" action="/controls/pause" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="paused" value="{{ '0' if paused else '1' }}"><button class="{{ 'success' if paused else 'danger' }}">{{ '▶ Resume' if paused else '⏸ Pause (kill switch)' }}</button></form>{% endif %}
 </div>
 

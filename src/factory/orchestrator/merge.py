@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 
 from ..core.models import ORCHESTRATOR, Status, actor_class
+from ..core.statemachine import TransitionError
 from ..vcs.git import GitError
 
 log = logging.getLogger("factory.merge")
@@ -13,8 +14,12 @@ class MergeError(Exception):
     pass
 
 
+class NotRecorded(MergeError):
+    """Main was updated, but the issue could not be marked merged."""
+
+
 def merge_issue(fx, target: str, issue_id: str, reviewed_sha: str, actor: str) -> str:
-    """Merge the issue's branch to main. Any failure leaves the issue in_review and records the reason."""
+    """Merge the issue's branch to main. Any failure leaves the issue's status as it is and records the reason."""
     if actor_class(actor) != "human":
         raise MergeError("only a human can approve a merge")
     store = fx.stores[target]
@@ -22,7 +27,11 @@ def merge_issue(fx, target: str, issue_id: str, reviewed_sha: str, actor: str) -
         sha = _merge(fx, target, issue_id, reviewed_sha, actor)
     except (MergeError, GitError) as e:
         reason = str(e)
-        store.comment(issue_id, author=ORCHESTRATOR, kind="merge_failure", body=f"Merge failed: {reason}")
+        try:
+            store.comment(issue_id, author=ORCHESTRATOR, kind="merge_failure",
+                          body=reason if isinstance(e, NotRecorded) else f"Merge failed: {reason}")
+        except GitError:  # the human still has to see the reason
+            log.exception("could not record the merge failure of %s/%s", target, issue_id)
         raise MergeError(reason) from e
     if fx.cfg.targets[target].is_factory and fx.cfg.deploy.enabled:
         from ..deploy.release import request_deploy
@@ -54,9 +63,28 @@ def _merge(fx, target: str, issue_id: str, reviewed_sha: str, actor: str) -> str
         if r.exit_code != 0:
             raise MergeError(f"tests fail after merging onto {repo.main} (exit {r.exit_code}):\n{r.output[-3000:]}")
         new = repo.head(wt)                              # read via the recorded git dir, not the worktree's .git
-        try:                                            # (4) fast-forward main, never force
-            repo.git_in(wt, "push", "-q", "origin", f"HEAD:refs/heads/{repo.main}")
-        except GitError as e:
-            raise MergeError(f"could not update {repo.main} (it moved?): {e.out.strip()[:300]}")
-    store.transition(issue_id, Status.MERGED, actor=actor, branch=issue.branch, head_sha=head)  # (5)
+        with store.locked():  # the tests took a while: check again, and let nothing change the issue until (5)
+            store.sync()
+            now = store.get(issue_id)
+            if now.status != Status.IN_REVIEW or now.head_sha != head:
+                raise MergeError(f"the issue changed while its merge was being tested (it is {now.status.value}); "
+                                 f"{repo.main} was not updated")
+            try:                                        # (4) fast-forward main, never force
+                repo.git_in(wt, "push", "-q", "origin", f"HEAD:refs/heads/{repo.main}")
+            except GitError as e:
+                raise MergeError(f"could not update {repo.main} (it moved?): {e.out.strip()[:300]}")
+            _record(store, issue_id, issue.branch, head, new, repo.main, actor)  # (5)
     return new
+
+
+def _record(store, issue_id: str, branch: str, head: str, new: str, main: str, actor: str) -> None:
+    """Mark the issue merged. Main already has the change, so a failure must not be reported as a failed merge."""
+    try:
+        store.transition(issue_id, Status.MERGED, actor=actor, branch=branch, head_sha=head)
+    except (GitError, TransitionError) as e:
+        status = store.get(issue_id).status
+        if status == Status.MERGED and isinstance(e, GitError):  # committed here; only the push failed
+            log.warning("issue %s is merged, but its issue repo could not be updated yet: %s", issue_id, e)
+            return
+        raise NotRecorded(f"{main} now contains this change ({new[:8]}), but the issue could not be marked merged and "
+                          f"no deploy was requested. The issue is {status.value}. {e}"[:1000]) from e

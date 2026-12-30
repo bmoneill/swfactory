@@ -131,3 +131,4 @@ def test_controls_labels_and_field_names(client):
     client.fx.budget.set_paused(True)
     html = client.get("/controls").text
     assert "Paused" in body_text(html) and "Resume" in html
+    assert "stop before their next model call" in html and "will finish" not in html
