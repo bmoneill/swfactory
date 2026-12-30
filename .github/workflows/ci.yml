@@ -43,3 +43,23 @@ jobs:
         run: python -m factory.smoke
         env:
           FACTORY_ALLOW_UNSAFE: "1"
+
+  sandbox:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the test pushes this commit to a scratch repo, which git refuses from a shallow clone
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - name: Build the sandbox images
+        run: |
+          docker build -t factory-sandbox:latest -f docker/sandbox.Dockerfile .
+          docker build -t factory-sandbox-self:latest -f docker/factory.Dockerfile .
+      - name: Run the example test commands and the smoke flow in Docker
+        run: pytest -q tests/test_sandbox.py
+        env:
+          FACTORY_TEST_DOCKER: "1"

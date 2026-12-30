@@ -33,12 +33,14 @@ protected_paths = []
 code_repo   = "/srv/repos/factory.git"
 issues_repo = "/srv/repos/factory-issues.git"
 test_cmd    = "pytest -q && python -m factory.smoke"
-protected_paths = ["src/factory/core/statemachine.py", "src/factory/web/auth.py",
-                   "src/factory/web/routes/accounts.py",
-                   "src/factory/web/mail.py", "src/factory/core/users.py",
-                   "src/factory/sandbox/", "src/factory/orchestrator/budget.py",
-                   "src/factory/agents/prompts/common.md",
-                   "src/factory/deploy/"]
+sandbox     = { image = "factory-sandbox-self:latest" }
+protected_paths = ["src/factory/core/statemachine.py", "src/factory/core/models.py",
+                   "src/factory/core/config.py", "src/factory/core/users.py",
+                   "src/factory/issues/store.py", "src/factory/orchestrator/merge.py",
+                   "src/factory/orchestrator/budget.py", "src/factory/vcs/",
+                   "src/factory/web/app.py", "src/factory/web/auth.py", "src/factory/web/mail.py",
+                   "src/factory/web/routes/", "src/factory/sandbox/", "docker/",
+                   "src/factory/agents/prompts/common.md", "src/factory/deploy/"]
 ```
 
 Remotes can be local bare repos, or GitHub/GitLab used as dumb git hosts. The factory needs only `clone/fetch/push/merge`; review happens in our own UI, so no forge API is required.
@@ -219,7 +221,7 @@ A loop in the web process (separate thread/asyncio task; can be split into its o
 
 ### 4.4 Sandbox
 
-Tool execution runs in a Docker container with the worktree mounted, no network (or an allowlist for package mirrors), CPU/mem/time limits, and **no credentials**. LLM calls and git pushes happen in the host orchestrator, so keys never enter the container. `local.py` (unsandboxed) exists for tests only and refuses to start unless `FACTORY_ALLOW_UNSAFE=1`.
+Tool execution runs in a Docker container with the worktree mounted, no network (or an allowlist for package mirrors), CPU/mem/time limits, and **no credentials**. LLM calls and git pushes happen in the host orchestrator, so keys never enter the container. `test_cmd` also runs in a fresh worktree at merge (§7), so the image must contain everything it needs: `docker/sandbox.Dockerfile` is the generic image, `docker/factory.Dockerfile` the one for the factory target. Only the first and last part of a command's output is kept, and a command that prints more than 64 MB is killed. `local.py` (unsandboxed) exists for tests only and refuses to start unless `FACTORY_ALLOW_UNSAFE=1`.
 
 ### 4.4.1 Event hooks (`core/events.py`)
 
