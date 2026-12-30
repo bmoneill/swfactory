@@ -238,7 +238,8 @@ def review_page(request: Request, target: str, iid: str, session=Depends(require
     from .. import diffview
     dfiles = diffview.parse_diff(diff)
     return render(request, "review.html", session, issue=issue, diff=diff, files=files, head=head,
-                  dfiles=dfiles, dstats=diffview.stats(dfiles), impl=impl_runs[0] if impl_runs else None,
+                  dfiles=dfiles, dstats=diffview.stats(dfiles), visible=diffview.visible,
+                  impl=impl_runs[0] if impl_runs else None,
                   artifacts=arts, artifact_run=impl_runs[0]["id"] if impl_runs else "",
                   stale=head != issue.head_sha,
                   hits=protected_hits(files, fx.cfg.targets[target].protected_paths),

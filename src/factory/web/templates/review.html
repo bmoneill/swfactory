@@ -4,7 +4,9 @@
 {% block head %}<link rel="stylesheet" href="/static/review.css">{% endblock %}
 
 {#- diff text is only ever emitted through {{ }} so autoescaping applies; never |safe -#}
-{% macro code(segs) %}{% for t, ch in segs %}{% if ch %}<mark>{{ t }}</mark>{% else %}{{ t }}{% endif %}{% endfor %}{% endmacro %}
+{% macro vis(text) %}{% for t, name in visible(text) %}{% if name %}<i class="ctl" title="{{ name }}">{{ t }}</i>{% else %}{{ t }}{% endif %}{% endfor %}{% endmacro %}
+{% macro code(segs) %}{% for t, ch in segs %}{% if ch %}<mark>{{ vis(t) }}</mark>{% else %}{{ vis(t) }}{% endif %}{% endfor %}{% endmacro %}
+{% macro fpath(f) %}{{ vis(f.path) }}{% if f.status in ('renamed', 'copied') %} <span class="mut">&larr; {{ vis(f.old_path) }}</span>{% endif %}{% endmacro %}
 {% macro cell(ln, side) %}{% if ln %}<div class="r {{ ln.kind }}"><b class="n">{{ ln.old_no if side == 'old' else ln.new_no }}</b><span class="c">{{ code(ln.segs) }}{% if ln.noeol %}<i class="noeol" title="No newline at end of file">no newline</i>{% endif %}</span></div>{% else %}<div class="r fill"><b class="n"></b><span class="c"></span></div>{% endif %}{% endmacro %}
 {% macro ucell(ln) %}<div class="r {{ ln.kind }}"><b class="n">{{ ln.old_no or '' }}</b><b class="n">{{ ln.new_no or '' }}</b><span class="c">{{ code(ln.segs) }}{% if ln.noeol %}<i class="noeol" title="No newline at end of file">no newline</i>{% endif %}</span></div>{% endmacro %}
 {% macro delta(adds, dels) %}<span class="delta num"><span class="ok">+{{ adds }}</span> <span class="bad">&minus;{{ dels }}</span></span>{% endmacro %}
@@ -26,7 +28,7 @@
 {% if err %}<div class="flash bad">{{ err }}</div>{% endif %}
 {% if stale %}<div class="flash bad"><span><strong>The branch has moved.</strong> Its head differs from the commit the factory recorded, so merging is blocked until the issue is re-submitted.</span></div>{% endif %}
 {% if hits %}<div class="flash warn"><div><strong>Protected paths changed.</strong> These files are part of the factory&rsquo;s trusted kernel; review them with extra care.
-  <ul class="hits">{% for h in hits %}<li><code>{{ h }}</code></li>{% endfor %}</ul></div></div>{% endif %}
+  <ul class="hits">{% for h in hits %}<li><code>{{ vis(h) }}</code></li>{% endfor %}</ul></div></div>{% endif %}
 
 {#- ---------------------------------------------------------------- summary -#}
 <div class="grid cols-4 rv-stats">
@@ -93,8 +95,8 @@
   <ul class="list files-nav">
     {% for f in dfiles %}<li>
       <span class="stag">{{ pill(f.label, f.tone) }}</span>
-      <a class="grow clip mono" href="#{{ f.anchor }}" title="{{ f.path }}">{{ f.path }}{% if f.status == 'renamed' %} <span class="mut">&larr; {{ f.old_path }}</span>{% endif %}</a>
-      {% if f.path in hits %}{{ pill('Protected', 'amber') }}{% endif %}
+      <a class="grow clip mono" href="#{{ f.anchor }}" title="{{ f.path }}">{{ fpath(f) }}</a>
+      {% if f.path in hits or f.old_path in hits %}{{ pill('Protected', 'amber') }}{% endif %}
       {% if f.binary %}<span class="mut sm">binary</span>{% else %}{{ bar(f) }}{{ delta(f.additions, f.deletions) }}{% endif %}
     </li>{% endfor %}
   </ul>
@@ -114,18 +116,21 @@
 {% for f in dfiles %}
 <details class="file" id="{{ f.anchor }}"{% if not f.large %} open{% endif %}>
   <summary class="fh">
-    <span class="fname mono clip" title="{{ f.path }}">{{ f.path }}{% if f.status == 'renamed' %} <span class="mut">&larr; {{ f.old_path }}</span>{% endif %}</span>
+    <span class="fname mono clip" title="{{ f.path }}">{{ fpath(f) }}</span>
     {{ pill(f.label, f.tone) }}
-    {% if f.path in hits %}{{ pill('Protected', 'amber') }}{% endif %}
+    {% if f.path in hits or f.old_path in hits %}{{ pill('Protected', 'amber') }}{% endif %}
     {% if not f.binary %}{{ bar(f) }}{{ delta(f.additions, f.deletions) }}{% endif %}
   </summary>
   <div class="fb">
+    {% if f.unread %}<div class="note bad">Part of this file&rsquo;s diff could not be read and is shown as is. Check the file in git before you decide.<pre>{% for l in f.unread %}{{ vis(l) }}{{ "\n" }}{% endfor %}</pre></div>{% endif %}
     {% if f.large %}<div class="note">Large change ({{ f.changed }} changed lines), collapsed by default.</div>{% endif %}
     {% if f.mode_changed and f.hunks %}<div class="note">File mode changed from {{ f.old_mode }} to {{ f.new_mode }}.</div>{% endif %}
-    {% if f.similarity is not none and f.status in ('renamed', 'copied') and f.hunks %}<div class="note">{{ f.similarity }}% similar to <code>{{ f.old_path }}</code>.</div>{% endif %}
+    {% if f.similarity is not none and f.status in ('renamed', 'copied') and f.hunks %}<div class="note">{{ f.similarity }}% similar to <code>{{ vis(f.old_path) }}</code>.</div>{% endif %}
+    {% if f.mode_note %}<div class="note">{{ f.mode_note }}</div>{% endif %}
+    {% if f.crlf %}<div class="note">Windows line endings (CRLF).</div>{% endif %}
     {% if f.note %}<div class="note">{{ f.note }}</div>{% endif %}
     {% for h in f.hunks %}
-    <div class="hh"><code>{{ h.title }}</code>{% if h.section %}<span class="sec">{{ h.section }}</span>{% endif %}</div>
+    <div class="hh"><code>{{ h.title }}</code>{% if h.section %}<span class="sec">{{ vis(h.section) }}</span>{% endif %}</div>
     <div class="split">
       <div class="pane"><div class="lines">{% for l, r in h.rows %}{{ cell(l, 'old') }}{% endfor %}</div></div>
       <div class="pane"><div class="lines">{% for l, r in h.rows %}{{ cell(r, 'new') }}{% endfor %}</div></div>

@@ -1,7 +1,7 @@
 """Unified-diff parser used by the review page: files, hunks, split pairing, intra-line marks, edge cases."""
 import subprocess
 
-from factory.web.diffview import intraline, pair_rows, parse_diff, stats
+from factory.web.diffview import intraline, pair_rows, parse_diff, stats, visible
 
 MODIFIED = """\
 diff --git a/app.py b/app.py
@@ -199,10 +199,60 @@ def test_multi_file_diff_and_stats():
     assert (s.files, s.additions, s.deletions) == (4, 6, 5)
 
 
-def test_stripped_blank_context_line_and_crlf():
-    (f,) = parse_diff("diff --git a/x b/x\r\n--- a/x\r\n+++ b/x\r\n@@ -1,3 +1,3 @@\r\n a\r\n\r\n-b\r\n+c\r\n")
-    kinds = [ln.kind for ln in f.hunks[0].lines]
-    assert kinds == ["ctx", "ctx", "del", "add"]
+HEAD = "diff --git a/x b/x\n--- a/x\n+++ b/x\n"
+
+
+def test_stripped_blank_context_line():
+    (f,) = parse_diff(HEAD + "@@ -1,3 +1,3 @@\n a\n\n-b\n+c\n")
+    assert [ln.kind for ln in f.hunks[0].lines] == ["ctx", "ctx", "del", "add"]
+
+
+def test_crlf_file_is_noted_once_not_on_every_line():
+    (f,) = parse_diff(HEAD + "@@ -1,3 +1,3 @@\n a\r\n \r\n-b\r\n+c\r\n")
+    assert f.crlf and [ln.text for ln in f.hunks[0].lines] == ["a", "", "b", "c"]
+    # a last line without a newline has no line ending to compare
+    (f,) = parse_diff(HEAD + "@@ -1,2 +1,2 @@\n a\r\n-b\n\\ No newline at end of file\n+c\n\\ No newline at end of file\n")
+    assert f.crlf and [ln.text for ln in f.hunks[0].lines] == ["a", "b", "c"]
+    # ... and a CR there is not half of a CRLF
+    (f,) = parse_diff(HEAD + "@@ -1,2 +1,2 @@\n a\r\n-b\r\n+c\r\n\\ No newline at end of file\n")
+    assert [ln.text for ln in f.hunks[0].lines] == ["a", "b", "c\r"]
+
+
+def test_changed_line_endings_stay_visible():
+    (f,) = parse_diff(HEAD + "@@ -1,2 +1,2 @@\n-a\n-b\n+a\r\n+b\r\n")
+    assert not f.crlf and [ln.text for ln in f.hunks[0].lines] == ["a", "b", "a\r", "b\r"]
+
+
+def test_no_character_inside_a_line_splits_or_drops_it():
+    for ch in "\r\v\f\x1c\x1d\x1e\x85\u2028\u2029":
+        (f,) = parse_diff(HEAD + f"@@ -1 +1,2 @@\n a\n+# harmless{ch}import os\n")
+        assert [ln.text for ln in f.hunks[0].lines] == ["a", f"# harmless{ch}import os"] and not f.unread
+
+
+def test_lines_the_parser_cannot_place_are_kept():
+    (f,) = parse_diff(HEAD + "@@ -1 +1,2 @@\n a\nimport os\n+b\n")
+    assert f.unread == ["import os"] and [ln.text for ln in f.hunks[0].lines] == ["a", "b"]
+    (f,) = parse_diff(HEAD + "@@ -1 +1 @@\n-a\n+b\nimport os\n")
+    assert f.unread == ["import os"]
+
+
+def test_visible_marks_hidden_characters():
+    assert visible("plain\ttext é 中") == [("plain\ttext é 中", "")]
+    assert visible("a\rb") == [("a", ""), ("␍", "U+000D control character"), ("b", "")]
+    assert visible("\u202e") == [("U+202E", "U+202E RIGHT-TO-LEFT OVERRIDE")]
+    for ch in "\0\x1b\x7f\x85\xa0\xad\u200b\u200d\u2028\u2066\u3164\ufe0f\ufeff\U000e0041\U000e0100":
+        ((shown, name),) = visible(ch)
+        assert name and ch not in shown
+
+
+def test_unusual_file_kinds_are_named():
+    link, sub, exe = parse_diff(
+        "diff --git a/l b/l\nindex 1111111..2222222 120000\n--- a/l\n+++ b/l\n@@ -1 +1 @@\n-a\n+/etc/passwd\n"
+        "diff --git a/s b/s\nindex 1111111..2222222 160000\n--- a/s\n+++ b/s\n@@ -1 +1 @@\n-Subproject commit 1\n+Subproject commit 2\n"
+        "diff --git a/e b/e\nnew file mode 100755\nindex 0000000..2222222\n--- /dev/null\n+++ b/e\n@@ -0,0 +1 @@\n+x\n")
+    assert "Symbolic link" in link.mode_note and "Submodule" in sub.mode_note and "executable" in exe.mode_note
+    assert not link.mode_changed and link.status == "modified"
+    assert parse_diff(MODIFIED)[0].mode_note == ""
 
 
 def test_quoted_and_spaced_paths():

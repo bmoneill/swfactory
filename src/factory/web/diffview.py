@@ -3,15 +3,26 @@
 Nothing here produces HTML: every piece of diff text stays a plain ``str`` inside :class:`Line.segs` (a list of
 ``(text, changed)`` pairs), and the template emits it through Jinja's autoescaping. There is no ``|safe`` anywhere
 in the path, so a ``<script>`` in a diff line is always shown as text.
+
+The reviewer approves what this shows, so nothing may go missing: characters that a browser would hide, or treat as
+a line break or a change of direction, are marked by :func:`visible`, and a line the parser does not understand is
+kept in :attr:`FileDiff.unread` instead of being skipped.
 """
 from __future__ import annotations
 
 import difflib
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$")
 TOKEN_RE = re.compile(r"\w+|\s+|[^\w\s]", re.UNICODE)
+
+# Characters that show as nothing or as blank space, break the line, or reorder the text around them: controls (not
+# tab), odd spaces, zero-width characters, bidi controls, fillers, variation selectors and tags.
+HIDDEN_RE = re.compile("([\x00-\x08\x0a-\x1f\x7f-\xa0\xad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2000-\u200f"
+                       "\u2028-\u202f\u205f-\u206f\u2800\u3000\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb"
+                       "\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff])")
 
 MAX_INTRALINE_CHARS = 1500      # skip word-level highlighting for pathological lines
 MIN_INTRALINE_RATIO = 0.35      # lines that share little read better as plain whole-line changes
@@ -22,6 +33,8 @@ STATUS_LABELS = {"added": "Added", "modified": "Modified", "deleted": "Deleted",
                  "copied": "Copied", "mode": "Mode Changed"}
 STATUS_TONES = {"added": "green", "modified": "blue", "deleted": "red", "renamed": "violet", "copied": "violet",
                 "mode": "gray"}
+MODE_NOTES = {"120000": "Symbolic link; the text shown is the path it points to.",
+              "160000": "Submodule; the text shown is the commit it points to."}
 
 
 @dataclass
@@ -69,6 +82,8 @@ class FileDiff:
     additions: int = 0
     deletions: int = 0
     truncated: int = 0                # diff lines dropped because the file was enormous
+    crlf: bool = False                # every line ends in CRLF; the CRs are left out of the lines
+    unread: list[str] = field(default_factory=list)   # raw lines the parser could not place
     index: int = 0
 
     @property
@@ -105,6 +120,13 @@ class FileDiff:
         return bool(self.old_mode and self.new_mode and self.old_mode != self.new_mode)
 
     @property
+    def mode_note(self) -> str:
+        """What the reviewer should know about an unusual kind of file."""
+        if self.status == "added" and self.new_mode == "100755":
+            return "Added as an executable file."
+        return MODE_NOTES.get(self.new_mode or self.old_mode, "")
+
+    @property
     def note(self) -> str:
         """A one-line explanation when there are no hunks to show."""
         if self.hunks:
@@ -127,6 +149,21 @@ class DiffStats:
     files: int
     additions: int
     deletions: int
+
+
+# ---------------------------------------------------------------- hidden characters
+def visible(text: str) -> list[tuple[str, str]]:
+    """Split text into ``(piece, name)`` pairs. An ordinary piece has no name; a hidden character becomes a stand-in
+    such as ``␍`` or ``U+202E``, with its name for the tooltip."""
+    out: list[tuple[str, str]] = []
+    for i, piece in enumerate(HIDDEN_RE.split(text)):
+        if i % 2:
+            cp = ord(piece)
+            stand_in = chr(0x2400 + cp) if cp < 0x20 else "␡" if cp == 0x7f else f"U+{cp:04X}"
+            out.append((stand_in, f"U+{cp:04X} {unicodedata.name(piece, 'control character')}"))
+        elif piece:
+            out.append((piece, ""))
+    return out
 
 
 # ---------------------------------------------------------------- intra-line highlighting
@@ -221,7 +258,7 @@ def _unquote(s: str) -> str:
 
 
 def _strip_prefix(p: str) -> str:
-    p = _unquote(p.strip())
+    p = _unquote(p)
     return p[2:] if p[:2] in ("a/", "b/") else p
 
 
@@ -253,23 +290,20 @@ def parse_diff(text: str) -> list[FileDiff]:
     in_binary_patch = False
     last: Line | None = None
     file_lines = 0
+    lf_lines: list[int] = []                  # per file: how many hunk lines do not end in CR
 
-    lines = text.replace("\r\n", "\n").split("\n") if text else []
+    lines = text.split("\n") if text else []  # never splitlines(): it also splits on CR, FF, U+2028 and others
     if lines and lines[-1] == "":
         lines.pop()
-
-    def finish_hunk() -> None:
-        nonlocal hunk
-        if hunk is not None:
-            hunk.rows = pair_rows(hunk.lines)
-        hunk = None
 
     for raw in lines:
         in_hunk = hunk is not None and (old_left > 0 or new_left > 0)
         if in_hunk and raw and raw[0] in " +-":
             file_lines += 1
+            lf_lines[-1] += not raw.endswith("\r")
             if file_lines > MAX_LINES_PER_FILE:
                 cur.truncated += 1
+                last = None
                 if raw[0] == " ":
                     old_left -= 1
                     new_left -= 1
@@ -301,6 +335,7 @@ def parse_diff(text: str) -> list[FileDiff]:
             continue
         if in_hunk and raw == "":            # a context line whose lone space was stripped by some tool
             file_lines += 1
+            lf_lines[-1] += 1
             last = Line("ctx", old_no, new_no, [])
             old_no += 1
             new_no += 1
@@ -308,16 +343,18 @@ def parse_diff(text: str) -> list[FileDiff]:
             new_left -= 1
             hunk.lines.append(last)
             continue
-        if raw.startswith("\\"):
-            if last is not None and hunk is not None:
+        if raw.startswith("\\ ") and hunk is not None and (last is not None or cur.truncated):
+            if last is not None:
                 last.noeol = True
+                lf_lines[-1] -= not last.text.endswith("\r")     # it has no line ending to compare
             continue
 
         if raw.startswith("diff --git "):
-            finish_hunk()
+            hunk = None
             old_p, new_p = _paths_from_header(raw[len("diff --git "):])
             cur = FileDiff(old_p, new_p, index=len(files))
             files.append(cur)
+            lf_lines.append(0)
             old_left = new_left = 0
             in_binary_patch = False
             last = None
@@ -328,7 +365,6 @@ def parse_diff(text: str) -> list[FileDiff]:
 
         m = HUNK_RE.match(raw) if not in_binary_patch else None
         if m:
-            finish_hunk()
             os_, oc, ns, nc, section = m.groups()
             hunk = Hunk(section.strip(), int(os_),
                         int(oc) if oc is not None else 1, int(ns), int(nc) if nc is not None else 1)
@@ -348,6 +384,9 @@ def parse_diff(text: str) -> list[FileDiff]:
             cur.status, cur.new_mode = "added", raw.split()[-1]
         elif raw.startswith("deleted file mode "):
             cur.status, cur.old_mode = "deleted", raw.split()[-1]
+        elif raw.startswith("index "):
+            if len(raw.split()) == 3:         # the mode is given here when it did not change
+                cur.old_mode = cur.new_mode = raw.split()[-1]
         elif raw.startswith("old mode "):
             cur.old_mode = raw.split()[-1]
         elif raw.startswith("new mode "):
@@ -377,9 +416,19 @@ def parse_diff(text: str) -> list[FileDiff]:
                 cur.status = "deleted"
             else:
                 cur.new_path = _strip_prefix(p)
-    finish_hunk()
+        elif not raw.startswith("dissimilarity index "):
+            cur.unread.append(raw)
 
-    for f in files:
+    for f, lf in zip(files, lf_lines, strict=True):
+        shown = [ln for h in f.hunks for ln in h.lines]
+        # A file that is CRLF throughout gets one note. Otherwise the CRs stay in the text, so that a change of line
+        # endings is visible, and so is a lone CR at the end of a file.
+        f.crlf = not lf and any(ln.text.endswith("\r") and not ln.noeol for ln in shown)
+        for ln in shown if f.crlf else []:
+            if not ln.noeol:
+                ln.segs = [(ln.text[:-1], False)] if ln.text != "\r" else []
+        for h in f.hunks:
+            h.rows = pair_rows(h.lines)
         if f.status == "modified" and not f.hunks and not f.binary and f.mode_changed:
             f.status = "mode"
     return files
