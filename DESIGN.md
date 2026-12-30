@@ -228,7 +228,7 @@ The one outbound integration seam. `IssueStore` calls an `on_event` callback aft
 - **Subscriptions:** event types, `attention` (the issue entered `proposed`, `needs_info`, `in_review` or `blocked`, or a cap was hit), or `to:<status>`.
 - **Payload:** `event, target, issue, title, from, to, actor, reason, run, head_sha, kind, attention, time, url`. Never the issue body or comments. `url` needs `server.public_url`.
 - **Trust:** hooks come only from human-owned config, run on the host with a minimal environment plus the hook's own `env`, and are outbound only: they cannot change issue state. Payload text is untrusted data and only ever travels on stdin.
-- **Failure:** best effort, at most once. A slow hook is killed (whole process group) at `timeout_seconds`; failures are logged to `hook_deliveries` (last 500, shown on Controls) and never block the store or the orchestrator.
+- **Failure:** best effort, at most once. A slow hook is killed (whole process group) at `timeout_seconds`; failures are logged to `hook_deliveries` (last 500, shown on Controls) and never block the store or the orchestrator. CLI commands and a stopping server wait for queued deliveries, for a limited time.
 
 ### 4.5 Web UI (`factory/web`)
 

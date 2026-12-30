@@ -658,8 +658,9 @@ issues_repo = "{tmp_path}/i.git"
     assert run("list") == 0
     assert "bob\treviewer\tbob@example.com\tmust-change-password" in capsys.readouterr().out
     assert run("set-role", "bob", "--role", "viewer") == 0
-    assert run("set-role", "root") == 2                   # no silent default: root stays an admin
-    assert "--role is required" in capsys.readouterr().err
+    with pytest.raises(SystemExit):                       # no silent default: root stays an admin
+        run("set-role", "root")
+    assert "required: --role" in capsys.readouterr().err
     assert run("list") == 0 and "root\tadmin\t" in capsys.readouterr().out
     assert run("disable", "bob") == 0
     assert run("list") == 0 and "bob\tviewer\tbob@example.com\tdisabled" in capsys.readouterr().out

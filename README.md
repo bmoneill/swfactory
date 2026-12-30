@@ -236,12 +236,15 @@ From the CLI, or in the web UI's New issue form:
 factory issue create --target project --title "Login button ignores Enter key" --body "Pressing Enter on the login form does nothing."
 factory issue list
 factory issue show --target project --id 0001
+factory issue comment --target project --id 0001 --body "Only in Firefox."
+factory issue edit --target project --id 0001 --title "Login button ignores the Enter key in Firefox"
 ```
 
 CLI-created issues always start as `proposed`. Accept or reject them in the web
 UI. Acceptance is the human gate, and the orchestrator then picks the issue up.
 Review the agent's branch and its test output in the Review page, then approve
-and merge, request changes, or reject.
+and merge, request changes, or reject. `factory issue edit` works only while an
+issue waits for a human (`proposed`, `needs_info` or `blocked`).
 
 ### 8. Deploy changes to the factory (optional)
 
