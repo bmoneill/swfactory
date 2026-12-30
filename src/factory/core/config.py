@@ -52,6 +52,7 @@ class ServerConfig:
     project_name: str = ""           # what the project target is called in the UI; "" shows the target key
     public_url: str = ""             # where users reach this server; used for sign-in links in email, never the Host header
     admin_email: str = ""            # the seeded admin's address (also FACTORY_ADMIN_EMAIL); needed for email 2FA
+    secure_cookies: bool | str = "auto"  # the Secure flag on cookies: true, false, or "auto": when public_url is https
 
 
 def display_name(name: str, value, *, default: str = "") -> str:
@@ -292,6 +293,8 @@ def from_dict(raw: dict, base_dir: Path | None = None) -> Config:
     cfg.server.public_url = cfg.server.public_url.strip().rstrip("/")
     if cfg.server.public_url and not cfg.server.public_url.startswith(("http://", "https://")):
         raise ValueError("server.public_url: must start with http:// or https://")
+    if cfg.server.secure_cookies != "auto" and not isinstance(cfg.server.secure_cookies, bool):
+        raise ValueError(f"server.secure_cookies: must be true, false or \"auto\", got {cfg.server.secure_cookies!r}")
     return cfg
 
 
