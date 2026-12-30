@@ -179,6 +179,11 @@ of it. Do not change the bind address without one.
 If you see `warning: no admin password hash configured`, step 5 was skipped.
 Set the variable and restart.
 
+When `public_url` is an https address, cookies carry the `Secure` flag. Some
+browsers, such as Safari, then refuse to sign in at `http://127.0.0.1:8000`.
+Use the https address, or set `secure_cookies = false` in `[server]` for a
+trial without TLS.
+
 #### Email sign-in codes
 
 By default, signing in is a password followed by a 6-digit code emailed to

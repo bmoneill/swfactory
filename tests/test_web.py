@@ -10,17 +10,19 @@ from factory.runtime import Factory, bootstrap_repos
 from factory.web.app import create_app
 from factory.web.auth import hash_password
 
+HTTPS = "https://factory.example.com"  # a public https address makes cookies Secure: clients must use https too
+
 
 def make_client(tmp_path):
     """A signed-out test client on a fresh factory with one project target and an outbox mailer."""
     cfg = from_dict({"server": {"data_dir": str(tmp_path / "d"), "admin_password_hash": hash_password("pw"),
-                                "admin_email": "admin@example.com", "public_url": "https://factory.example.com"},
+                                "admin_email": "admin@example.com", "public_url": HTTPS},
                      "email": {"kind": "outbox"}, "sandbox": {"kind": "local"},
                      "targets": {"project": {"code_repo": str(tmp_path / "c.git"), "issues_repo": str(tmp_path / "i.git")}}},
                     base_dir=tmp_path)
     bootstrap_repos(cfg)
     fx = Factory(cfg)
-    c = TestClient(create_app(fx), follow_redirects=False)
+    c = TestClient(create_app(fx), base_url=HTTPS, follow_redirects=False)
     c.fx = fx
     return c
 
@@ -67,6 +69,45 @@ def test_login_flow_and_cookie_flags(client):
     cookie = r.headers["set-cookie"].lower()
     assert "httponly" in cookie and "samesite=strict" in cookie
     assert client.get("/").status_code == 200
+
+
+def _cookies(r):
+    """Set-Cookie headers of a response, by cookie name."""
+    return {v.split("=", 1)[0]: v.lower() for v in r.headers.get_list("set-cookie")}
+
+
+def test_every_cookie_is_secure_when_the_public_url_is_https(client):
+    r = client.get("/login")
+    seen = [_cookies(r)]
+    r = client.post("/login", data={"username": "admin", "password": "pw", "csrf": token(r.text)})
+    seen.append(_cookies(r))
+    r = client.post("/login/verify", data={"csrf": token(client.get("/login/verify").text), "code": last_code(client)})
+    seen.append(_cookies(r))
+    seen.append(_cookies(client.post("/logout", data={"csrf": token(client.get("/account").text)})))
+    assert [sorted(s) for s in seen] == [
+        ["factory_login_csrf"], ["factory_login_2fa", "factory_login_csrf"],
+        ["factory_login_2fa", "factory_login_csrf", "factory_session"], ["factory_session"]]
+    for v in (v for s in seen for v in s.values()):      # deletions included
+        assert "; secure" in v and "httponly" in v and "samesite=strict" in v, v
+    assert client.get("/").status_code == 303
+
+
+@pytest.mark.parametrize("server,secure", [
+    ({}, False), ({"public_url": "http://factory.example.com"}, False), ({"public_url": HTTPS}, True),
+    ({"public_url": HTTPS, "secure_cookies": False}, False), ({"secure_cookies": True}, True)])
+def test_secure_cookies_follow_the_public_url_unless_set(tmp_path, server, secure):
+    c = _named_client(tmp_path, server)
+    assert ("; secure" in _cookies(c.get("/login"))["factory_login_csrf"]) is secure
+    r = login(c)                                         # over plain http
+    if secure:                                           # this client drops the cookie, as Safari does
+        assert r.status_code == 403 and "secure_cookies = false" in r.text
+    else:
+        assert r.headers["location"] == "/" and c.get("/").status_code == 200
+
+
+def test_invalid_secure_cookies_is_rejected():
+    with pytest.raises(ValueError, match="server.secure_cookies"):
+        from_dict({"server": {"secure_cookies": "yes"}, "targets": {"p": {"code_repo": "c", "issues_repo": "i"}}})
 
 
 def test_login_rate_limit(client):

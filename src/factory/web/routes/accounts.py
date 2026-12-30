@@ -29,7 +29,7 @@ def _ip(request: Request) -> str:
 def _login_page(request: Request, status_code: int = 200, error: str = ""):
     tok = secrets.token_urlsafe(24)
     resp = render(request, "login.html", None, status_code, pre_csrf=tok, error=error)
-    resp.set_cookie(PRE_CSRF_COOKIE, tok, httponly=True, samesite="strict", max_age=900)
+    request.app.state.auth.set_login_csrf_cookie(resp, tok)
     return resp
 
 
@@ -40,8 +40,8 @@ def _signed_in(request: Request, user, keys: list[str]):
         auth.limiter.reset(k)
     resp = RedirectResponse("/account" if user.must_change else "/", status_code=303)
     auth.set_cookie(resp, auth.new_session(user))
-    resp.delete_cookie(PRE_CSRF_COOKIE)
-    resp.delete_cookie(CHALLENGE_COOKIE, path="/login")
+    auth.delete_cookie(resp, PRE_CSRF_COOKIE)
+    auth.delete_cookie(resp, CHALLENGE_COOKIE)
     auth.users.audit(f"human:{user.username}", "login", user.username)
     return resp
 
@@ -62,6 +62,9 @@ async def login(request: Request):
     if auth.limiter.blocked(keys[0]):
         return too_many()
     pre = request.cookies.get(PRE_CSRF_COOKIE, "")
+    if not pre and auth.secure:  # expired, or a Secure cookie that the browser dropped on a plain http page
+        raise HTTPException(403, "bad CSRF token: the browser sent no sign-in cookie. Reload the sign-in page. If you "
+                                 "are not using https, do so, or set [server] secure_cookies = false")
     if not pre or not secrets.compare_digest(pre, str(f.get("csrf", ""))):
         raise HTTPException(403, "bad CSRF token")
     # Failures against one username come from anywhere, so the per-user limit must not shut the real user out.
@@ -90,7 +93,7 @@ async def login(request: Request):
         return _login_page(request, 503, "The verification code could not be sent. Try again later.")
     resp = RedirectResponse("/login/verify", status_code=303)
     auth.set_challenge_cookie(resp, token)
-    resp.delete_cookie(PRE_CSRF_COOKIE)
+    auth.delete_cookie(resp, PRE_CSRF_COOKIE)
     return resp
 
 
@@ -128,7 +131,7 @@ async def verify(request: Request):
         return _verify_page(request, ch, 400, error="That code is not right.")
     resp = RedirectResponse("/login?error=" + quote("That code expired or was tried too often. Sign in again."),
                             status_code=303)
-    resp.delete_cookie(CHALLENGE_COOKIE, path="/login")
+    auth.delete_cookie(resp, CHALLENGE_COOKIE)
     return resp
 
 
@@ -161,7 +164,7 @@ async def logout(request: Request, session=Depends(require_user_pending)):
     auth.end_session(session)
     auth.users.audit(f"human:{session['user']}", "logout", session["user"])
     resp = RedirectResponse("/login", status_code=303)
-    resp.delete_cookie(SESSION_COOKIE)
+    auth.delete_cookie(resp, SESSION_COOKIE)
     return resp
 
 

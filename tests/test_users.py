@@ -17,7 +17,7 @@ from factory.core.models import Status
 from factory.web import mail
 from factory.web.auth import RateLimiter, hash_password
 from factory.web.mail import MailError, SmtpMailer
-from tests.test_web import last_code, login, make_client, outbox, token
+from tests.test_web import HTTPS, last_code, login, make_client, outbox, token
 
 
 @pytest.fixture
@@ -27,7 +27,7 @@ def client(tmp_path):
 
 def other(c):
     """A second browser on the same app."""
-    c2 = TestClient(c.app, follow_redirects=False)
+    c2 = TestClient(c.app, base_url=HTTPS, follow_redirects=False)
     c2.fx = c.fx
     return c2
 
@@ -187,10 +187,10 @@ def test_a_resent_code_gets_its_full_lifetime(client, monkeypatch):
 
 def test_failed_passwords_from_elsewhere_do_not_lock_out_the_real_user(client):
     for i in range(6):                                   # someone guessing from many addresses
-        attacker = TestClient(client.app, follow_redirects=False, client=(f"10.0.0.{i}", 1))
+        attacker = TestClient(client.app, base_url=HTTPS, follow_redirects=False, client=(f"10.0.0.{i}", 1))
         attacker.post("/login", data={"username": "admin", "password": "guess",
                                       "csrf": token(attacker.get("/login").text)})
-    attacker = TestClient(client.app, follow_redirects=False, client=("10.0.1.1", 1))
+    attacker = TestClient(client.app, base_url=HTTPS, follow_redirects=False, client=("10.0.1.1", 1))
     r = attacker.post("/login", data={"username": "admin", "password": "guess",
                                       "csrf": token(attacker.get("/login").text)})
     assert r.status_code == 429                          # wrong passwords for the account are still refused
@@ -203,7 +203,7 @@ def test_failed_passwords_from_elsewhere_do_not_lock_out_the_real_user(client):
 def test_without_2fa_the_per_user_limit_still_holds(client):
     client.app.state.auth.cfg.two_factor = "off"
     for i in range(5):
-        attacker = TestClient(client.app, follow_redirects=False, client=(f"10.0.0.{i}", 1))
+        attacker = TestClient(client.app, base_url=HTTPS, follow_redirects=False, client=(f"10.0.0.{i}", 1))
         attacker.post("/login", data={"username": "admin", "password": "guess",
                                       "csrf": token(attacker.get("/login").text)})
     assert login(client).status_code == 429             # no second factor to fall back on

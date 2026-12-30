@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from ..core.config import ServerConfig
 from ..core.files import restrict, write_private
 from ..core.users import UserStore
 from . import present
@@ -29,14 +30,18 @@ def _secret(fx) -> str:
     return key
 
 
-def create_app(fx, scheduler=None, secure_cookies: bool = False) -> FastAPI:
+def _secure_cookies(s: ServerConfig) -> bool:
+    return s.public_url.startswith("https://") if s.secure_cookies == "auto" else bool(s.secure_cookies)
+
+
+def create_app(fx, scheduler=None) -> FastAPI:
     s = fx.cfg.server
     app = FastAPI(title=s.title, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.fx, app.state.scheduler = fx, scheduler
     secret = _secret(fx)
     users = UserStore(fx.db, secret)
     app.state.auth = Auth(secret, users, fx.cfg.auth, make_mailer(fx.cfg.email, fx.cfg.data_dir), title=s.title,
-                          public_url=s.public_url, secure_cookies=secure_cookies)
+                          public_url=s.public_url, secure_cookies=_secure_cookies(s))
     app.state.auth.seed_admin(s)
     app.state.templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
     app.state.templates.env.globals.update(factory_title=s.title, target_label=fx.cfg.target_label)

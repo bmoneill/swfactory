@@ -11,6 +11,8 @@ public_url = "https://factory.example.com"  # base URL for sign-in links in invi
 admin_email = "you@example.com"             # the seeded admin's address for sign-in codes (or FACTORY_ADMIN_EMAIL)
 title = "Software Factory"   # the factory's own name: nav bar and page titles
 project_name = ""            # what the project target is called in the UI (e.g. "overachiever"); "" shows the target key
+secure_cookies = "auto"      # send cookies over https only: "auto" = when public_url is https, or true / false. Some
+                             # browsers (Safari) then refuse to sign in at http://127.0.0.1:8000; false allows it
 
 [auth]
 two_factor = "email"         # a 6-digit code is emailed after the password; "off" = password only;
