@@ -33,12 +33,13 @@ protected_paths = []
 code_repo   = "/srv/repos/factory.git"
 issues_repo = "/srv/repos/factory-issues.git"
 test_cmd    = "pytest -q && python -m factory.smoke"
-protected_paths = ["src/factory/core/statemachine.py", "src/factory/web/auth.py",
-                   "src/factory/web/routes/accounts.py",
-                   "src/factory/web/mail.py", "src/factory/core/users.py",
-                   "src/factory/sandbox/", "src/factory/orchestrator/budget.py",
-                   "src/factory/agents/prompts/common.md",
-                   "src/factory/deploy/"]
+protected_paths = ["src/factory/core/statemachine.py", "src/factory/core/models.py",
+                   "src/factory/core/config.py", "src/factory/core/users.py",
+                   "src/factory/issues/store.py", "src/factory/orchestrator/merge.py",
+                   "src/factory/orchestrator/budget.py", "src/factory/vcs/",
+                   "src/factory/web/app.py", "src/factory/web/auth.py", "src/factory/web/mail.py",
+                   "src/factory/web/routes/", "src/factory/sandbox/", "docker/",
+                   "src/factory/agents/prompts/common.md", "src/factory/deploy/"]
 ```
 
 Remotes can be local bare repos, or GitHub/GitLab used as dumb git hosts. The factory needs only `clone/fetch/push/merge`; review happens in our own UI, so no forge API is required.
