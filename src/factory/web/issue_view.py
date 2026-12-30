@@ -65,7 +65,7 @@ def build_timeline(store, issue, runs: list[dict]) -> list[dict]:
                     and nxt.get("Actor") == actor and _same_text(nxt.get("Reason", ""), c.body)):
                 continue
         elif action == "edit":
-            e["title"] = "Edited"
+            e["title"] = f"edited the {' and '.join(t['Fields'].split(', '))}" if t.get("Fields") else "edited the issue"
         else:
             e["title"] = humanize(action) or "Update"
         entries.append(e)

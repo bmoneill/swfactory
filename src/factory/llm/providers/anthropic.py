@@ -7,33 +7,39 @@ import httpx
 
 from ..pricing import Price, estimate_body_tokens, lookup, priced
 from ..registry import register
-from ..types import LLMResponse, Message, TextBlock, ToolCall, ToolResult, Usage
-from ._http import malformed, post_json
+from ..types import LLMResponse, Message, ProviderBlock, TextBlock, ToolCall, ToolResult, Usage
+from ._http import TIMEOUT, malformed, post_json
 
-# USD per million tokens (first-party API list prices, 2026-11). Keys match the model id exactly or as a
-# prefix ("claude-sonnet-4" covers "claude-sonnet-4-5" and dated ids). Cache writes default to 1.25 x input
-# (5-minute TTL), cache reads to 0.1 x input unless listed.
+# USD per million tokens (first-party API list prices, 2026-12, platform.claude.com/docs/en/about-claude/pricing).
+# Keys match the model id with or without a snapshot date. Cache writes default to 1.25 x input (5-minute TTL),
+# cache reads to 0.1 x input unless listed.
 PRICES: dict[str, Price] = {
     "claude-fable-5-2": Price(8.0, 40.0, cache_read=0.20),
     "claude-mythos-5-2": Price(8.0, 40.0, cache_read=0.20),
-    "claude-fable-5-1": Price(10.0, 50.0),
-    "claude-mythos-5-1": Price(10.0, 50.0),
+    "claude-fable-5-1": Price(10.0, 50.0, cache_read=0.25),
+    "claude-mythos-5-1": Price(10.0, 50.0, cache_read=0.25),
     "claude-fable-5": Price(10.0, 50.0),
     "claude-mythos-5": Price(10.0, 50.0),
+    "claude-opus-5-6": Price(4.0, 20.0, cache_read=0.20),
     "claude-opus-5-5": Price(4.0, 20.0, cache_read=0.20),
     "claude-opus-5": Price(5.0, 25.0),
     "claude-opus-4-8": Price(5.0, 25.0),
     "claude-opus-4-7": Price(5.0, 25.0),
     "claude-opus-4-6": Price(5.0, 25.0),
     "claude-opus-4-5": Price(5.0, 25.0),
-    "claude-opus-4": Price(15.0, 75.0),        # Opus 4 / 4.1
+    "claude-opus-4-1": Price(15.0, 75.0),
+    "claude-opus-4": Price(15.0, 75.0),
+    "claude-sonnet-5-6": Price(2.0, 10.0, cache_read=0.10),
     "claude-sonnet-5-5": Price(2.0, 10.0, cache_read=0.10),
     "claude-sonnet-5": Price(2.0, 10.0),
-    "claude-sonnet-4": Price(3.0, 15.0),       # Sonnet 4 / 4.5 / 4.6
+    "claude-sonnet-4-6": Price(3.0, 15.0),
+    "claude-sonnet-4-5": Price(3.0, 15.0),
+    "claude-sonnet-4": Price(3.0, 15.0),
     "claude-haiku-5-5": Price(0.10, 0.50, long_threshold=100_000, long_input=0.50, long_output=2.50),
     "claude-haiku-4-5": Price(1.0, 5.0),
 }
-# Unknown model: at least as expensive as anything above, so the budget errs high.
+# Unknown model: at least as expensive as anything above that is still served (Opus 4 and 4.1 are retired), so the
+# budget errs high.
 FALLBACK = Price(10.0, 50.0)
 
 # Prompt caching (5-minute TTL). Two explicit breakpoints, the pattern for agent loops:
@@ -43,6 +49,9 @@ FALLBACK = Price(10.0, 50.0)
 #     writes only what it appended. A step appends about 3 positions, well inside the 20-block lookback.
 # Prefixes shorter than the model's minimum (512-4096 tokens) are silently not cached; that costs nothing.
 CACHE = {"type": "ephemeral"}
+
+
+_STOP = {None: "end_turn", "stop_sequence": "end_turn", "model_context_window_exceeded": "context_window"}
 
 
 def _result_content(r: ToolResult):
@@ -70,7 +79,7 @@ class AnthropicClient:
         self.price = price_for(model)
         self.api_key = api_key or os.environ.get("ANTHROPIC_API_KEY", "")
         self.base_url = base_url
-        self.http = client or httpx.Client(timeout=300)
+        self.http = client or httpx.Client(timeout=TIMEOUT)
 
     @staticmethod
     def _messages(messages: list[Message]) -> list[dict]:
@@ -83,11 +92,14 @@ class AnthropicClient:
                 continue
             blocks = []
             for b in m.content:
-                if isinstance(b, TextBlock):
+                if isinstance(b, TextBlock) and b.text.strip():  # the API rejects blank text
                     blocks.append({"type": "text", "text": b.text})
                 elif isinstance(b, ToolCall):
                     blocks.append({"type": "tool_use", "id": b.id, "name": b.name, "input": b.arguments})
-            out.append({"role": m.role, "content": blocks})
+                elif isinstance(b, ProviderBlock) and b.provider == "anthropic":
+                    blocks.append(b.data)
+            if blocks:  # ... and a message without content
+                out.append({"role": m.role, "content": blocks})
         return out
 
     def _body(self, *, system, messages, tools=(), max_tokens=4096, temperature=None) -> dict:
@@ -100,7 +112,7 @@ class AnthropicClient:
                              for t in tools]
         if temperature is not None:
             body["temperature"] = temperature
-        if self.cache and msgs and msgs[-1]["content"]:
+        if self.cache and msgs and msgs[-1]["role"] == "user":  # thinking blocks can't carry the marker
             msgs[-1]["content"][-1]["cache_control"] = CACHE
         return body
 
@@ -139,11 +151,14 @@ class AnthropicClient:
                     content.append(TextBlock(b["text"]))
                 elif b["type"] == "tool_use":
                     content.append(ToolCall(b["id"], b["name"], b["input"]))
+                else:  # thinking, redacted_thinking: the model needs them back, signature included
+                    content.append(ProviderBlock("anthropic", b))
         except (KeyError, TypeError) as e:
             raise malformed("content", e, usage) from e
-        stop = {"end_turn": "end_turn", "tool_use": "tool_use", "max_tokens": "max_tokens"}.get(
-            d.get("stop_reason"), "end_turn")
-        return LLMResponse(Message("assistant", content), stop, usage)
+        stop = d.get("stop_reason")
+        why = d.get("stop_details") or {}  # only set for a refusal
+        return LLMResponse(Message("assistant", content), _STOP.get(stop, stop), usage,
+                           ": ".join(str(why[k]) for k in ("category", "explanation") if why.get(k)))
 
 
 register("anthropic", lambda model: AnthropicClient(model))

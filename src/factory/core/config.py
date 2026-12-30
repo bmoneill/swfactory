@@ -13,6 +13,9 @@ from typing import get_type_hints
 from .events import HookConfig, validate_hook
 
 ROLES = ("triage", "implement", "review", "retro")
+# Room for thinking plus a large file in one write_file call. Every model the built-in adapters price accepts it (the
+# lowest output limit is 16,384), and the budget reserves it in full before each call, so more would strand more budget.
+DEFAULT_MAX_OUTPUT_TOKENS = 16_000
 CODE_MAPS = ("ast", "none")  # what agents/context.py implements
 SANDBOX_KINDS = ("docker", "local")
 
@@ -56,6 +59,7 @@ class ServerConfig:
     project_name: str = ""           # what the project target is called in the UI; "" shows the target key
     public_url: str = ""             # where users reach this server; used for sign-in links in email, never the Host header
     admin_email: str = ""            # the seeded admin's address (also FACTORY_ADMIN_EMAIL); needed for email 2FA
+    secure_cookies: bool | str = "auto"  # the Secure flag on cookies: true, false, or "auto": when public_url is https
 
 
 def display_name(name: str, value, *, default: str = "") -> str:
@@ -172,9 +176,12 @@ def sandbox_env(env: dict) -> dict[str, str]:
 
 @dataclass
 class DeployConfig:
-    enabled: bool = False
+    enabled: bool = True             # false: a factory merge is not deployed (restarts from Controls still work)
     releases_dir: str = "releases"
-    build_cmd: str = "python3 -m venv .venv && .venv/bin/pip install -q -e ."
+    keep_releases: int = 0           # after a deploy, delete all but this many of the newest releases; 0 keeps all
+    # a release of an older commit has no constraints.txt: its dependencies are then not pinned
+    build_cmd: str = ("python3 -m venv .venv && .venv/bin/pip install -q -e . "
+                      "$(test ! -f constraints.txt || echo -c constraints.txt)")
     smoke_cmd: str = ".venv/bin/python -m factory.smoke"
     serve_cmd: str = ".venv/bin/python -m factory.cli serve"
     health_url: str = "http://127.0.0.1:8000/healthz"
@@ -187,6 +194,7 @@ class Config:
     auth: AuthConfig = field(default_factory=AuthConfig)
     email: EmailConfig = field(default_factory=EmailConfig)
     models: dict[str, str] = field(default_factory=dict)
+    max_output_tokens: dict[str, int] = field(default_factory=dict)  # role -> most tokens in one model reply
     budget: BudgetConfig = field(default_factory=BudgetConfig)
     orchestrator: OrchestratorConfig = field(default_factory=OrchestratorConfig)
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
@@ -224,6 +232,9 @@ class Config:
 
     def model_for(self, role: str) -> str:
         return self.models.get(role) or "anthropic:claude-sonnet-5-5"
+
+    def max_output_for(self, role: str) -> int:
+        return self.max_output_tokens.get(role, DEFAULT_MAX_OUTPUT_TOKENS)
 
 
 def is_local_repo(url: str) -> bool:
@@ -320,6 +331,12 @@ def from_dict(raw: dict, base_dir: Path | None = None) -> Config:
     if cfg.auth.two_factor == "auto":
         cfg.auth.two_factor = "off" if cfg.email.kind == "none" else "email"
     cfg.models = _models(_table("models", raw.get("models", {})))
+    for role, v in raw.get("max_output_tokens", {}).items():
+        if role not in ROLES:
+            raise ValueError(f"max_output_tokens: unknown role {role!r} (expected one of {', '.join(ROLES)})")
+        cfg.max_output_tokens[role] = budget_value(f"max_output_tokens.{role}", v, int)
+        if not cfg.max_output_tokens[role]:
+            raise ValueError(f"max_output_tokens.{role}: must be at least 1")
     cfg.budget = _build(BudgetConfig, raw.get("budget", {}))
     for f in fields(BudgetConfig):
         setattr(cfg.budget, f.name, budget_value(f"budget.{f.name}", getattr(cfg.budget, f.name), type(f.default)))
@@ -329,6 +346,9 @@ def from_dict(raw: dict, base_dir: Path | None = None) -> Config:
         raise ValueError(f"orchestrator.workers: must be at least 1, got {cfg.orchestrator.workers}")
     cfg.sandbox = _sandbox("sandbox", raw.get("sandbox", {}))
     cfg.deploy = _typed("deploy", _build(DeployConfig, raw.get("deploy", {})))
+    keep = cfg.deploy.keep_releases
+    if not isinstance(keep, int) or isinstance(keep, bool) or keep < 0:
+        raise ValueError(f"deploy.keep_releases: must be a whole number >= 0, got {keep!r}")
     for name, t in _table("targets", raw.get("targets", {})).items():
         t = dict(_table(f"targets.{name}", t))
         ctx = _typed(f"targets.{name}.context", _build(ContextConfig, t.pop("context", {})))
@@ -368,6 +388,8 @@ def from_dict(raw: dict, base_dir: Path | None = None) -> Config:
     cfg.server.public_url = cfg.server.public_url.strip().rstrip("/")
     if cfg.server.public_url and not cfg.server.public_url.startswith(("http://", "https://")):
         raise ValueError("server.public_url: must start with http:// or https://")
+    if cfg.server.secure_cookies != "auto" and not isinstance(cfg.server.secure_cookies, bool):
+        raise ValueError(f"server.secure_cookies: must be true, false or \"auto\", got {cfg.server.secure_cookies!r}")
     return cfg
 
 

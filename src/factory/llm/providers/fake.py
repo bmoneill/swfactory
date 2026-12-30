@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 
 from ..registry import register
 from ..types import LLMResponse, Message, TextBlock, ToolCall, Usage
@@ -47,7 +48,7 @@ class FakeLLM:
             self._i += 1
         resp = item(system, messages, tools) if callable(item) else item
         if resp.usage.input_tokens == 0 and resp.usage.output_tokens == 0:
-            resp = LLMResponse(resp.message, resp.stop_reason, _usage(system, messages, resp.message))
+            resp = replace(resp, usage=_usage(system, messages, resp.message))
         return resp
 
 

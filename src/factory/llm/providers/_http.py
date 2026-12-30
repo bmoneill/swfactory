@@ -12,6 +12,9 @@ import httpx
 from ..base import LLMError, TransientLLMError
 from ..types import Usage
 
+# Replies are not streamed, so a read lasts as long as the model takes to write one: minutes for a long reply.
+TIMEOUT = httpx.Timeout(600, connect=30)
+
 # The request was fully sent and the server may have run it; only the response was lost.
 _MAYBE_BILLED = (httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError)
 

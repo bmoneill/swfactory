@@ -4,15 +4,19 @@ from __future__ import annotations
 from dataclasses import dataclass
 from collections.abc import Callable
 
+from ..core.config import DEFAULT_MAX_OUTPUT_TOKENS
 from ..llm.base import LLMError
 from ..llm.types import Message, ToolResult
 from ..orchestrator.budget import DEFERRABLE, BudgetExceeded
 from .tools import ToolContext, execute, specs_for
 
+MAX_CUT_OFF = 3   # replies in a row that hit the output limit before the run gives up
+
 
 @dataclass
 class AgentResult:
-    stop_reason: str   # finish | asked | step_limit | budget | llm_error | no_finish | stopped
+    # finish | asked | step_limit | budget | llm_error | no_finish | stopped | max_tokens | refusal | context_window
+    stop_reason: str
     summary: str = ""
     question: str = ""
     error: str = ""
@@ -26,11 +30,11 @@ class AgentResult:
 
 
 def run_agent(*, llm, system: str, user_message: str, allowed: list[str], ctx: ToolContext,
-              max_steps: int, record: Callable[[str, object], None], max_tokens: int = 4096,
+              max_steps: int, record: Callable[[str, object], None], max_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
               should_stop: Callable[[], bool] | None = None) -> AgentResult:
     messages = [Message.user(user_message)]
     specs = specs_for(allowed)
-    nudged = False
+    nudged, cut_off = False, 0
     record("message", messages[0].to_dict())
     for step in range(1, max_steps + 1):
         ctx.step = step
@@ -48,6 +52,27 @@ def run_agent(*, llm, system: str, user_message: str, allowed: list[str], ctx: T
         messages.append(resp.message)
         record("assistant", {**resp.message.to_dict(), "usage": vars(resp.usage), "stop_reason": resp.stop_reason})
         calls = resp.message.tool_calls
+        if resp.stop_reason == "max_tokens":
+            cut_off += 1
+            if cut_off == MAX_CUT_OFF:
+                why = (f"{cut_off} replies in a row hit the output limit of {max_tokens} tokens; "
+                       f"raise {ctx.role} in [max_output_tokens]")
+                record("stop", {"reason": "max_tokens", "detail": why})
+                return AgentResult("max_tokens", error=why, steps=step)
+            note = f"Your reply was cut off at the output limit of {max_tokens} tokens. "
+            if calls:  # the last call may be incomplete, and later ones may be missing: run none of them
+                note += "None of its tool calls were run. Make smaller calls, e.g. write a long file in several parts."
+                messages.append(Message("tool", [ToolResult(c.id, note, True) for c in calls]))
+            else:
+                messages.append(Message.user(note + "Continue in smaller steps, using your tools."))
+            record("nudge", {"reason": "max_tokens"})
+            continue
+        cut_off = 0
+        if resp.stop_reason not in ("end_turn", "tool_use"):  # refusal, context_window, or one we don't know
+            known = resp.stop_reason in ("refusal", "context_window")
+            why = f"the model stopped early: {resp.stop_reason}" + (f" ({resp.detail})" if resp.detail else "")
+            record("stop", {"reason": resp.stop_reason if known else "llm_error", "detail": why})
+            return AgentResult(resp.stop_reason if known else "llm_error", error=why, steps=step)
         if not calls:
             if nudged:
                 return AgentResult("no_finish", summary=resp.message.text, steps=step)

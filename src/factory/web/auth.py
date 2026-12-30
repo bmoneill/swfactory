@@ -249,6 +249,15 @@ class Auth:
         response.set_cookie(CHALLENGE_COOKIE, token, httponly=True, samesite="strict", secure=self.secure,
                             max_age=self.cfg.code_ttl_minutes * 60, path="/login")
 
+    def set_login_csrf_cookie(self, response, token: str) -> None:
+        response.set_cookie(PRE_CSRF_COOKIE, token, httponly=True, samesite="strict", secure=self.secure, max_age=900)
+
+    def delete_cookie(self, response, name: str) -> None:
+        """Expire a cookie with the attributes it was set with: a browser ignores a deletion with another path, or one
+        without Secure for a Secure cookie on a plain http connection."""
+        response.delete_cookie(name, path="/login" if name == CHALLENGE_COOKIE else "/", httponly=True,
+                               samesite="strict", secure=self.secure)
+
     # ---- first start
     def seed_admin(self, server: ServerConfig) -> None:
         """On a fresh database, create the configured admin from the config/environment password hash. After

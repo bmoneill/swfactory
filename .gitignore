@@ -2,5 +2,6 @@
 __pycache__/
 *.egg-info/
 data/
+releases/
 .pytest_cache/
 factory.toml
