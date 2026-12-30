@@ -192,7 +192,7 @@ Behaviors:
 - **Asking for clarification.** If the issue is too vague to act on safely, the agent calls `ask_question(text)`: it posts a comment and the issue moves to `needs_info`, the run ends without spending more budget, and the question shows in the UI as awaiting a human. When a human answers, the issue returns to `accepted` and is re-queued with the answer in context. Triage also flags missing information *before* a human accepts, to catch vague issues earlier.
 - **Transparency.** The exact assembled context (layer sizes, files included, truncations) is recorded in the run log. A bad outcome can then be classified as a context failure or a model failure, and Retro can see which layers matter.
 - **Learning.** `give_feedback(category="missing_context")` from any agent flows to Retro (§4.2.1), which can turn it into edits to `AGENTS.md`, `docs/`, or the context builder itself.
-- **Config**: per-target `[context]` section: `knowledge_files`, `max_tokens`, `include_similar_issues`, `code_map = "tree-sitter" | "ast" | "none"`.
+- **Config**: per-target `[context]` section: `knowledge_files`, `max_tokens`, `include_similar_issues`, `code_map = "ast" | "none"`.
 - **Tests**: unit tests for budget truncation order and determinism; the smoke test checks the context for a known fixture issue includes the expected layers.
 
 #### 4.2.1 Agent → Retro feedback channel

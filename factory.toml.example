@@ -74,6 +74,7 @@ health_url = "http://127.0.0.1:8000/healthz"
 # Per-target [targets.X.sandbox] overrides any key of [sandbox] for that target; `env` is added to the global one.
 # Variables are visible to sandboxed code, so no secrets (names like *_KEY / *_TOKEN / *_PASSWORD are refused).
 
+# A local repo path may start with ~; a relative one is relative to this file.
 [targets.project]
 code_repo   = "/srv/repos/project.git"
 issues_repo = "/srv/repos/project-issues.git"
