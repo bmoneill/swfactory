@@ -5,12 +5,14 @@
 [server]
 host = "127.0.0.1"          # put a TLS reverse proxy in front for remote use
 port = 8000
-data_dir = "data"
+data_dir = "data"            # private to the user that runs the factory: made mode 0700 on every start
 admin_user = "admin"
 public_url = "https://factory.example.com"  # base URL for sign-in links in invitation emails (never taken from the request)
 admin_email = "you@example.com"             # the seeded admin's address for sign-in codes (or FACTORY_ADMIN_EMAIL)
 title = "Software Factory"   # the factory's own name: nav bar and page titles
 project_name = ""            # what the project target is called in the UI (e.g. "overachiever"); "" shows the target key
+secure_cookies = "auto"      # send cookies over https only: "auto" = when public_url is https, or true / false. Some
+                             # browsers (Safari) then refuse to sign in at http://127.0.0.1:8000; false allows it
 
 [auth]
 two_factor = "email"         # a 6-digit code is emailed after the password; "off" = password only;
@@ -33,6 +35,11 @@ implement = "anthropic:claude-sonnet-5-5"
 review    = "anthropic:claude-sonnet-5-5"
 retro     = "anthropic:claude-sonnet-5-5"
 
+[max_output_tokens]          # optional: most tokens in one model reply, thinking included, per role (default 16000).
+                             # The budget reserves this much output before every call. Replies are not streamed, so
+                             # much larger values can time out
+# implement = 20000
+
 [budget]
 max_cost_per_run = 2.0
 max_cost_per_issue = 10.0          # all runs of one issue: attempts, re-queues, reviews
@@ -48,12 +55,14 @@ max_agent_issues_per_day = 10
 max_attempts = 3
 max_steps = 60
 retro_interval_hours = 24
+artifact_keep_days = 0       # delete the artifacts of merged and rejected issues' runs after this many days; 0 = keep
+delete_closed_branches = true  # delete the remote agent/* branches of merged and rejected issues; unset = keep
 
 [sandbox]
 kind = "docker"                  # "local" is unsandboxed and refuses to run without FACTORY_ALLOW_UNSAFE=1
 image = "factory-sandbox:latest" # build first: docker build -t factory-sandbox:latest -f docker/sandbox.Dockerfile .
-network = "none"                 # agents install dependencies into a workspace venv (see implement.md): that needs
-                                 # network access, e.g. "bridge" (or a network that only reaches a package mirror)
+network = "none"                 # with network access, e.g. "bridge" (or a network that only reaches a package mirror),
+                                 # agents can install packages into a workspace venv (see implement.md)
 
 # Event hooks: run a command when something needs a human. The event is JSON on stdin (event, target, issue,
 # title, from, to, actor, reason, run, head_sha, kind, attention, time, url). Delivery is best effort.
@@ -67,13 +76,17 @@ network = "none"                 # agents install dependencies into a workspace 
 # env = { WEBHOOK_URL = "$NOTIFY_URL" }
 
 [deploy]
-enabled = true
+enabled = true                   # false: a factory merge is not deployed; restarts from Controls still work
 releases_dir = "releases"
+keep_releases = 5                # after a deploy, delete all but the newest 5; 0 (the default) keeps every release
 health_url = "http://127.0.0.1:8000/healthz"
 
 # Per-target [targets.X.sandbox] overrides any key of [sandbox] for that target; `env` is added to the global one.
 # Variables are visible to sandboxed code, so no secrets (names like *_KEY / *_TOKEN / *_PASSWORD are refused).
+# test_cmd also runs in a fresh checkout when a branch is merged, without anything an agent installed, so the image
+# must contain what it needs. factory-sandbox has git and pytest; a project with dependencies needs its own image.
 
+# A local repo path may start with ~; a relative one is relative to this file.
 [targets.project]
 code_repo   = "/srv/repos/project.git"
 issues_repo = "/srv/repos/project-issues.git"
@@ -83,11 +96,16 @@ protected_paths = []
 [targets.factory]
 code_repo   = "/srv/repos/factory.git"
 issues_repo = "/srv/repos/factory-issues.git"
-test_cmd    = "python -m venv .venv && pip install -q -e '.[dev]' && pytest -q && python -m factory.smoke"
-protected_paths = ["src/factory/core/statemachine.py", "src/factory/web/auth.py",
-                   "src/factory/web/routes/accounts.py",
-                   "src/factory/web/mail.py", "src/factory/core/users.py",
-                   "src/factory/sandbox/", "src/factory/orchestrator/budget.py",
+test_cmd    = "pytest -q && python -m factory.smoke"
+# This repo's dependencies are in the image; rebuild it when they change. Build it after factory-sandbox:
+# docker build -t factory-sandbox-self:latest -f docker/factory.Dockerfile .
+sandbox     = { image = "factory-sandbox-self:latest" }
+protected_paths = ["src/factory/core/statemachine.py", "src/factory/core/models.py",
+                   "src/factory/core/config.py", "src/factory/core/users.py",
+                   "src/factory/issues/store.py", "src/factory/orchestrator/merge.py",
+                   "src/factory/orchestrator/budget.py", "src/factory/vcs/",
+                   "src/factory/web/app.py", "src/factory/web/auth.py", "src/factory/web/mail.py",
+                   "src/factory/web/routes/", "src/factory/sandbox/", "docker/",
                    "src/factory/agents/prompts/common.md", "src/factory/deploy/"]
 
 # Example: a desktop game, tested headlessly. The image must contain the toolchain, xvfb and software GL.

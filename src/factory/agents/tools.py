@@ -14,6 +14,7 @@ from ..core.models import Status
 from ..llm.types import ImageBlock, ToolSpec
 from ..orchestrator.budget import BudgetExceeded
 from ..sandbox.base import SandboxError
+from .context import SKIP_DIRS
 
 MAX_OUTPUT = 20_000
 
@@ -134,15 +135,19 @@ def list_dir(ctx, a):
     return "\n".join(sorted(c.name + ("/" if c.is_dir() else "") for c in p.iterdir() if c.name != ".git"))
 
 
-@tool("search", "Regex search over files in the workspace. Returns file:line:text.",
+@tool("search", "Regex search over files in the workspace, or in one file or directory (path). Returns "
+      "file:line:text. Skips dependency and build directories such as .venv and node_modules unless path names one.",
       {"pattern": S, "path": S}, ["pattern"])
 def search(ctx, a):
     sb = _sb(ctx)
     root = sb.root.resolve()
     base = sb.resolve(a.get("path") or ".")
+    if not base.exists():
+        return f"error: {a['path']} does not exist"
     rx, out = re.compile(a["pattern"]), []
-    for dirpath, dirnames, filenames in os.walk(base):  # does not descend into symlinked directories
-        dirnames[:] = sorted(d for d in dirnames if d.lower() != ".git")
+    # os.walk yields nothing for a file, and does not descend into symlinked directories
+    for dirpath, dirnames, filenames in [(base.parent, [], [base.name])] if base.is_file() else os.walk(base):
+        dirnames[:] = sorted(d for d in dirnames if d.lower() != ".git" and d not in SKIP_DIRS)
         for name in sorted(filenames):
             rel = (Path(dirpath) / name).relative_to(root)
             try:

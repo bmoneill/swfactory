@@ -16,10 +16,14 @@ STATUS_TONES = {"proposed": "violet", "accepted": "blue", "in_progress": "amber"
                 "rejected": "gray"}
 
 OUTCOME_LABELS = {"tests_passed": "Tests Passed", "tests_failed": "Tests Failed", "needs_info": "Needs Info",
-                  "budget": "Over Budget", "deferred": "Deferred", "ok": "Done"}
+                  "budget": "Over Budget", "deferred": "Deferred", "ok": "Done",
+                  "llm_error": "Model Error", "no_finish": "Did Not Finish",
+                  "max_tokens": "Reply Cut Off", "refusal": "Model Refused", "context_window": "Context Full"}
 OUTCOME_TONES = {"tests_passed": "green", "tests_failed": "red", "needs_info": "orange", "budget": "amber",
                  "deferred": "amber", "running": "blue", "ok": "green", "done": "green", "error": "red",
-                 "failed": "red", "blocked": "red"}
+                 "failed": "red", "blocked": "red", "llm_error": "red", "merge_conflict": "red", "no_changes": "amber",
+                 "step_limit": "amber", "no_finish": "amber", "interrupted": "amber", "max_tokens": "amber",
+                 "refusal": "red", "context_window": "amber"}
 
 CATEGORY_LABELS = {"tool_problem": "Tool Problem", "prompt_unclear": "Unclear Prompt",
                    "missing_context": "Missing Context", "slow_or_costly": "Slow Or Costly",

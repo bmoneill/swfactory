@@ -9,6 +9,7 @@ from pathlib import Path
 
 from ..core.config import SandboxConfig
 from .base import ExecResult, Sandbox
+from .process import run_bounded
 
 
 class DockerSandbox(Sandbox):
@@ -26,13 +27,11 @@ class DockerSandbox(Sandbox):
                # only the configured, non-secret variables: nothing is inherited from the factory's environment
                *[a for k, v in c.env.items() for a in ("-e", f"{k}={v}")],
                c.image, "sh", "-c", command]
-        limit = timeout or c.timeout
-        try:
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=limit)
-            return ExecResult(p.returncode, p.stdout + p.stderr)
-        except subprocess.TimeoutExpired:
+
+        def kill(p: subprocess.Popen) -> None:
+            p.kill()  # the client first: it could still be about to start the container
             subprocess.run(["docker", "kill", name], capture_output=True)
-            return ExecResult(124, "[timed out]", True)
+        return run_bounded(cmd, timeout or c.timeout, kill)
 
 
 def make_sandbox(cfg: SandboxConfig, root: Path) -> Sandbox:

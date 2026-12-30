@@ -7,6 +7,7 @@ never be cheaper on paper than in reality. Operators can override any model with
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 
 from .types import Usage
@@ -39,13 +40,14 @@ class Price:
                 + u.cache_write_tokens * cw) / 1e6
 
 
+_SNAPSHOT = re.compile(r"(-\d{8}|-\d{4}-\d{2}-\d{2}|@.+)\Z")   # model-20250929, model-2024-08-06, model@20251101
+
+
 def lookup(table: dict[str, Price], model: str, fallback: Price, provider: str) -> Price:
-    """Exact id, else the longest key that is a prefix of the id at a '-' or '@' boundary
-    (so dated or regional variants of a model still match), else `fallback`."""
-    if model in table:
-        return table[model]
-    for key in sorted(table, key=len, reverse=True):
-        if model.startswith(key + "-") or model.startswith(key + "@"):
+    """Exact id, else the id without its snapshot date, else `fallback`. Any other suffix names a different model
+    ("-mini", "-pro", a newer minor version), whose price can't be guessed from the shorter id."""
+    for key in (model, _SNAPSHOT.sub("", model)):
+        if key in table:
             return table[key]
     return unpriced(f"{provider}:{model}", fallback)
 

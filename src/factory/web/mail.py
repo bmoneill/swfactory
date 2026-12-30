@@ -17,6 +17,7 @@ from email.utils import formatdate, make_msgid
 from pathlib import Path
 
 from ..core.config import EmailConfig
+from ..core.files import private_dir, write_private
 
 log = logging.getLogger("factory.mail")
 SMTP_TIMEOUT = 10.0
@@ -48,11 +49,9 @@ class OutboxMailer(Mailer):
         self.dir = Path(directory)
 
     def send(self, to: str, subject: str, body: str) -> None:
-        self.dir.mkdir(parents=True, exist_ok=True)
-        self.dir.chmod(0o700)
+        private_dir(self.dir)
         path = self.dir / f"{time.time_ns()}-{uuid.uuid4().hex[:6]}.json"
-        path.write_text(json.dumps({"to": to, "subject": subject, "body": body}))
-        path.chmod(0o600)
+        write_private(path, json.dumps({"to": to, "subject": subject, "body": body}))
 
     def messages(self) -> list[dict]:
         return [json.loads(p.read_text()) for p in sorted(self.dir.glob("*.json"))] if self.dir.exists() else []

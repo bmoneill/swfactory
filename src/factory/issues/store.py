@@ -6,6 +6,8 @@ and the state machine enforced on every write. History is never rewritten.
 from __future__ import annotations
 
 import fcntl
+import hashlib
+import json
 import re
 import threading
 from contextlib import contextmanager
@@ -15,7 +17,7 @@ from pathlib import Path
 import yaml
 
 from ..core.models import Comment, Issue, Status, actor_class
-from ..core.statemachine import check_create, check_transition
+from ..core.statemachine import TransitionError, check_create, check_edit, check_transition
 from ..vcs.git import git
 
 
@@ -27,7 +29,24 @@ def slugify(text: str, n: int = 40) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:n].strip("-") or "issue"
 
 
+def one_line(text) -> str:
+    """Collapse every line break, control character and run of spaces, so text from a user or agent cannot start a
+    new trailer or paragraph in a commit message."""
+    return re.sub(r"[\s\x00-\x1f\x7f-\x9f]+", " ", str(text)).strip()
+
+
+CHANGED = "the issue changed after you opened it; read it again, then repeat your action"
+
+
+def revision(issue: Issue) -> str:
+    """Changes when the issue's status, title, body or human comments do. A decision carries the revision it was
+    based on, so nobody accepts text they have not seen."""
+    said = [c.n for c in issue.comments if c.author.startswith("human:")]
+    return hashlib.sha256(json.dumps([issue.status.value, issue.title, issue.body, said]).encode()).hexdigest()[:16]
+
+
 def _dump(front: dict, body: str) -> str:
+    body = body.replace("\r\n", "\n").replace("\r", "\n")  # form posts use CRLF
     return "---\n" + yaml.safe_dump(front, sort_keys=False, allow_unicode=True) + "---\n\n" + body.strip() + "\n"
 
 
@@ -41,10 +60,10 @@ def _load(text: str) -> tuple[dict, str]:
 def parse_trailers(message: str) -> dict[str, str]:
     paras = message.strip().split("\n\n")
     out: dict[str, str] = {}
-    for line in paras[-1].splitlines() if len(paras) > 1 else []:
+    for line in paras[-1].split("\n") if len(paras) > 1 else []:  # a commit's only line break; splitlines() has more
         k, sep, v = line.partition(": ")
         if sep and re.fullmatch(r"[A-Za-z][A-Za-z-]*", k):
-            out[k] = v.strip()
+            out.setdefault(k, v.strip())  # Actor precedes Reason, so an old forged line cannot replace it
     return out
 
 
@@ -103,11 +122,11 @@ class IssueStore:
             if self._remote_has_main():
                 self._g("pull", "-q", "--rebase", "origin", "main")
 
-    def _commit(self, subject: str, trailers: dict[str, str]) -> str:
+    def _commit(self, subject: str, trailers: dict[str, str], push: bool = True) -> str:
         self._g("add", "-A", "issues")
-        body = "\n".join(f"{k}: {v}" for k, v in trailers.items() if v not in ("", None))
-        self._g("commit", "-q", "-m", subject, "-m", body)
-        if self.remote:
+        lines = {k: one_line(v) for k, v in trailers.items() if v is not None}
+        self._g("commit", "-q", "-m", one_line(subject), "-m", "\n".join(f"{k}: {v}" for k, v in lines.items() if v))
+        if self.remote and push:
             self._g("push", "-q", "origin", "HEAD:refs/heads/main")
         return self._g("rev-parse", "HEAD").strip()
 
@@ -159,13 +178,14 @@ class IssueStore:
         """Timeline parsed from git history (oldest first)."""
         if not self._g("rev-parse", "--verify", "-q", "HEAD", check=False).strip():
             return []
-        raw = self._g("log", "--reverse", "--format=%H%x1f%aI%x1f%B%x1e", "--", f"issues/{issue_id}")
+        # records end in NUL, the one character a commit message cannot contain
+        raw = self._g("log", "-z", "--reverse", "--format=%H%x1f%aI%x1f%B", "--", f"issues/{issue_id}")
         out = []
-        for rec in raw.split("\x1e"):
+        for rec in raw.split("\0"):
             if not rec.strip():
                 continue
             sha, date, msg = rec.strip("\n").split("\x1f", 2)
-            subject = msg.strip().splitlines()[0]
+            subject = msg.strip().split("\n")[0]
             out.append({"sha": sha, "date": date, "subject": subject, "trailers": parse_trailers(msg)})
         return out
 
@@ -173,7 +193,8 @@ class IssueStore:
     def create(self, *, title: str, body: str, actor: str, labels: list[str] | None = None,
                status: Status = Status.PROPOSED, run: str = "") -> Issue:
         check_create(status, actor)
-        if not title.strip():
+        title = one_line(title)
+        if not title:
             raise ValueError("title required")
         cls = actor_class(actor)
         origin = actor if cls != "orchestrator" else "orchestrator"
@@ -183,21 +204,27 @@ class IssueStore:
             iid = self._next_id()
             d = self._dir(iid)
             (d / "comments").mkdir(parents=True)
-            front = {"id": iid, "title": title.strip(), "origin": origin, "status": status.value,
+            front = {"id": iid, "title": title, "origin": origin, "status": status.value,
                      "labels": labels or [], "created": _now()}
             (d / "issue.md").write_text(_dump(front, body))
-            self._commit(f"issue({iid}): create {title.strip()[:60]}",
+            self._commit(f"issue({iid}): create {title[:60]}",
                          {"Issue": iid, "Action": "create", "To": status.value, "Actor": actor, "Run": run})
-        self._emit("issue.created", iid, title.strip(), to=status.value, actor=actor, run=run)
+        self._emit("issue.created", iid, title, to=status.value, actor=actor, run=run)
         return self.get(iid)
 
     def transition(self, issue_id: str, to: Status, *, actor: str, reason: str = "", run: str = "",
-                   branch: str = "", head_sha: str = "") -> Issue:
+                   branch: str = "", head_sha: str = "", comment: str = "", kind: str = "decision",
+                   expect: str = "") -> Issue:
+        """`comment` is recorded with the transition, under the same lock, and not at all if it is refused.
+        `expect` is the `revision` the caller decided on; the transition is refused if the issue has changed."""
         with self._write_lock():
             if self._remote_has_main():
                 self._g("pull", "-q", "--rebase", "origin", "main")
             issue = self.get(issue_id)
-            check_transition(issue.status, to, actor, reason)
+            self._check_fresh(issue, expect)
+            check_transition(issue.status, to, actor, one_line(reason))
+            if comment.strip():
+                self._add_comment(issue_id, actor, comment, kind, run, push=False)  # pushed with the transition
             front, body = _load((self._dir(issue_id) / "issue.md").read_text())
             front["status"] = to.value
             if branch:
@@ -207,42 +234,67 @@ class IssueStore:
             (self._dir(issue_id) / "issue.md").write_text(_dump(front, body))
             self._commit(f"issue({issue_id}): {issue.status.value} -> {to.value}",
                          {"Issue": issue_id, "Action": "transition", "From": issue.status.value,
-                          "To": to.value, "Actor": actor, "Reason": reason.strip().replace("\n", " "),
+                          "To": to.value, "Actor": actor, "Reason": reason,
                           "Run": run, "Branch": branch, "Head-SHA": head_sha})
+        if comment.strip():
+            self._emit("issue.comment", issue_id, issue.title, kind=kind, actor=actor, run=run)
         self._emit("issue.transition", issue_id, issue.title, to=to.value, actor=actor, reason=reason.strip(),
                    run=run, head_sha=head_sha, **{"from": issue.status.value})
         return self.get(issue_id)
 
-    def comment(self, issue_id: str, *, author: str, body: str, kind: str = "comment", run: str = "") -> Comment:
+    def _check_fresh(self, issue: Issue, expect: str) -> None:
+        if expect and revision(issue) != expect:
+            raise TransitionError(CHANGED)
+
+    def _add_comment(self, issue_id: str, author: str, body: str, kind: str, run: str, push: bool = True) -> None:
+        """Write and commit the next comment. Caller holds the write lock."""
+        cdir = self._dir(issue_id) / "comments"
+        cdir.mkdir(exist_ok=True)
+        n = max([int(p.stem) for p in cdir.glob("*.md")], default=0) + 1
+        (cdir / f"{n:04d}.md").write_text(_dump({"author": author, "kind": kind, "created": _now()}, body))
+        self._commit(f"issue({issue_id}): {kind} #{n:04d}",
+                     {"Issue": issue_id, "Action": "comment", "Actor": author,
+                      "Comment": f"{n:04d}", "Kind": kind, "Run": run}, push=push)
+
+    def comment(self, issue_id: str, *, author: str, body: str, kind: str = "comment", run: str = "",
+                expect: str = "") -> Comment:
         actor_class(author)
         with self._write_lock():
             if self._remote_has_main():
                 self._g("pull", "-q", "--rebase", "origin", "main")
-            title = self.get(issue_id).title  # existence
-            cdir = self._dir(issue_id) / "comments"
-            cdir.mkdir(exist_ok=True)
-            n = max([int(p.stem) for p in cdir.glob("*.md")], default=0) + 1
-            (cdir / f"{n:04d}.md").write_text(
-                _dump({"author": author, "kind": kind, "created": _now()}, body))
-            self._commit(f"issue({issue_id}): {kind} #{n:04d}",
-                         {"Issue": issue_id, "Action": "comment", "Actor": author,
-                          "Comment": f"{n:04d}", "Kind": kind, "Run": run})
-        self._emit("issue.comment", issue_id, title, kind=kind, actor=author, run=run)
+            issue = self.get(issue_id)  # existence
+            self._check_fresh(issue, expect)
+            self._add_comment(issue_id, author, body, kind, run)
+        self._emit("issue.comment", issue_id, issue.title, kind=kind, actor=author, run=run)
         return self.comments(issue_id)[-1]
 
     def edit(self, issue_id: str, *, actor: str, title: str | None = None, body: str | None = None,
-             labels: list[str] | None = None) -> Issue:
-        actor_class(actor)
+             labels: list[str] | None = None, expect: str = "") -> Issue:
         with self._write_lock():
             if self._remote_has_main():
                 self._g("pull", "-q", "--rebase", "origin", "main")
-            front, old_body = _load((self._dir(issue_id) / "issue.md").read_text())
-            if title is not None:
-                front["title"] = title
+            issue = self.get(issue_id)
+            self._check_fresh(issue, expect)
+            check_edit(issue.status, actor)
+            old = (self._dir(issue_id) / "issue.md").read_text()
+            front, old_body = _load(old)
+            if title is not None and one_line(title) != one_line(issue.title):
+                if not one_line(title):
+                    raise ValueError("title required")
+                if issue.branch:
+                    raise ValueError("the title cannot change once the issue has a branch, which is named after it")
+                front["title"] = one_line(title)
             if labels is not None:
                 front["labels"] = labels
-            (self._dir(issue_id) / "issue.md").write_text(_dump(front, body if body is not None else old_body))
-            self._commit(f"issue({issue_id}): edit", {"Issue": issue_id, "Action": "edit", "Actor": actor})
+            new = _dump(front, body if body is not None else old_body)
+            if new == old:
+                return issue
+            (self._dir(issue_id) / "issue.md").write_text(new)
+            now = _load(new)
+            fields = [n for n, changed in (("title", now[0]["title"] != issue.title), ("body", now[1] != issue.body),
+                                           ("labels", list(now[0].get("labels") or []) != issue.labels)) if changed]
+            self._commit(f"issue({issue_id}): edit", {"Issue": issue_id, "Action": "edit", "Actor": actor,
+                                                      "Fields": ", ".join(fields)})
         return self.get(issue_id)
 
     def similar(self, text: str, *, statuses=(Status.MERGED,), limit: int = 3, exclude: str = "") -> list[Issue]:
