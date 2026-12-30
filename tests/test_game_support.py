@@ -2,7 +2,6 @@
 import base64
 import json
 import re
-import subprocess
 import sys
 
 import httpx
@@ -19,6 +18,7 @@ from factory.llm.providers.openai import OpenAIClient
 from factory.llm.types import ImageBlock, Message, ToolCall, ToolResult
 from factory.orchestrator.scheduler import Scheduler
 from factory.runtime import Factory, bootstrap_repos
+from factory.sandbox.base import ExecResult
 from factory.sandbox.docker import DockerSandbox
 from factory.sandbox.local import LocalSandbox
 from factory.smoke import _register_scripts, _seed
@@ -78,10 +78,10 @@ def test_docker_command_uses_target_image_and_only_configured_env(tmp_path, monk
         "kind": "docker", "image": "game-ci:1", "env": {"SDL_VIDEODRIVER": "dummy"}}}}}, tmp_path)
     seen = {}
 
-    def fake_run(cmd, **kw):
+    def fake_run(cmd, timeout, kill, **popen):
         seen["cmd"] = cmd
-        return subprocess.CompletedProcess(cmd, 0, "ok", "")
-    monkeypatch.setattr("factory.sandbox.docker.subprocess.run", fake_run)
+        return ExecResult(0, "ok")
+    monkeypatch.setattr("factory.sandbox.docker.run_bounded", fake_run)
     DockerSandbox(tmp_path, cfg.sandbox_for("game")).run("true")
     cmd = seen["cmd"]
     assert "game-ci:1" in cmd and "SDL_VIDEODRIVER=dummy" in cmd and "--network" in cmd

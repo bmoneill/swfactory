@@ -2,10 +2,19 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 from pathlib import Path
 
 from .base import ExecResult, Sandbox, SandboxError
+from .process import run_bounded
+
+
+def _kill_group(p: subprocess.Popen) -> None:
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):  # already gone (macOS says EPERM for a zombie)
+        pass
 
 
 class LocalSandbox(Sandbox):
@@ -16,10 +25,6 @@ class LocalSandbox(Sandbox):
 
     def run(self, command: str, timeout: int | None = None) -> ExecResult:
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.root), "LANG": "C.UTF-8", **self.extra_env}
-        try:
-            p = subprocess.run(["sh", "-c", command], cwd=self.root, env=env, capture_output=True, text=True,
-                               timeout=timeout or self.timeout)
-            return ExecResult(p.returncode, p.stdout + p.stderr)
-        except subprocess.TimeoutExpired as e:
-            out = (e.stdout or b"").decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
-            return ExecResult(124, out + "\n[timed out]", True)
+        # a session of its own, so that killing the command also kills whatever it spawned
+        return run_bounded(["sh", "-c", command], timeout or self.timeout, _kill_group, cwd=self.root, env=env,
+                           start_new_session=True)
