@@ -58,6 +58,19 @@ def test_commits_do_not_use_the_operators_signing_key(tmp_path, monkeypatch):
     assert git("log", "--format=%s", "main", cwd=tmp_path / "r.git").strip() == "issue(0001): create one"
 
 
+def test_the_holder_of_the_lock_can_write_and_others_wait(store):
+    import threading
+    store.create(title="x", body="y", actor="human:ben")
+    other = threading.Thread(target=lambda: store.comment("0001", author="human:eve", body="late"))
+    with store.locked():
+        other.start()
+        other.join(0.3)
+        assert other.is_alive()
+        store.comment("0001", author="human:ben", body="first")
+    other.join(30)
+    assert [c.body for c in store.comments("0001")] == ["first", "late"]
+
+
 def test_commits_are_one_per_change(store):
     store.create(title="x", body="y", actor="human:ben")
     store.comment("0001", author="human:ben", body="hi")

@@ -53,6 +53,7 @@ class IssueStore:
         self.workdir, self.remote, self.target = Path(workdir), remote, target
         self.on_event = on_event  # called with a dict after each create / transition / comment is committed
         self._tlock = threading.RLock()
+        self._lock_depth = 0  # guarded by _tlock
         self._ensure()
 
     # ---- repo plumbing
@@ -73,14 +74,23 @@ class IssueStore:
         (self.workdir / "issues").mkdir(exist_ok=True)
 
     @contextmanager
-    def _write_lock(self):
+    def locked(self):
+        """Keep every other thread and process on this machine from writing until the block ends. The holder can
+        still write, so a check and the write that depends on it can be one step."""
         with self._tlock:
+            if self._lock_depth:  # flock would wait for the lock this thread already holds
+                yield
+                return
             with open(self.workdir / ".git" / "factory.lock", "w") as f:
                 fcntl.flock(f, fcntl.LOCK_EX)
+                self._lock_depth += 1
                 try:
                     yield
                 finally:
+                    self._lock_depth -= 1
                     fcntl.flock(f, fcntl.LOCK_UN)
+
+    _write_lock = locked
 
     def _remote_has_main(self) -> bool:
         return bool(self.remote) and bool(self._g("ls-remote", "--heads", "origin", "main", check=False).strip())
