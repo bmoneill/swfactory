@@ -1,10 +1,15 @@
 """The supervisor's request/status channels, restart, and the deploy notices in the web UI."""
 import json
+import os
+import re
+import subprocess
 import time
+import tomllib
+from pathlib import Path
 
 import pytest
 
-from factory.core.config import from_dict
+from factory.core.config import DeployConfig, from_dict
 from factory.deploy import release, supervisor
 from factory.deploy.supervisor import Supervisor
 from factory.web.routes import views
@@ -163,6 +168,29 @@ def test_a_request_arriving_during_a_deploy_is_kept(sup, monkeypatch):
     monkeypatch.setattr(sup, "deploy", lambda sha: release.request_deploy(sup.cfg.data_dir, "second"))
     sup.handle_request()
     assert json.loads(sup.request.read_text())["sha"] == "second"
+
+
+# ---------------------------------------------------------------- pinned dependencies
+@pytest.mark.parametrize("pinned", [True, False])
+def test_default_build_uses_the_constraints_file_if_the_release_has_one(tmp_path, pinned):
+    if pinned:
+        (tmp_path / "constraints.txt").write_text("")
+    (tmp_path / "python3").write_text("#!/bin/sh\nmkdir -p .venv/bin\n"
+                                      "printf '#!/bin/sh\\necho \"$@\"' > .venv/bin/pip; chmod +x .venv/bin/pip\n")
+    (tmp_path / "python3").chmod(0o755)
+    out = subprocess.run(DeployConfig().build_cmd, shell=True, cwd=tmp_path, capture_output=True, text=True,
+                         check=True, env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"}).stdout
+    assert out.split() == ["install", "-q", "-e", "."] + (["-c", "constraints.txt"] if pinned else [])
+
+
+def test_every_dependency_is_pinned_within_its_bound():
+    """Run the command at the top of constraints.txt after changing a dependency in pyproject.toml."""
+    root = Path(__file__).parents[1]
+    project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
+    pins = dict(re.findall(r"^([a-z0-9-]+)==([\d.]+)", (root / "constraints.txt").read_text(), re.M))
+    for dep in project["dependencies"] + project["optional-dependencies"]["dev"]:
+        name, bound = dep.split(">=")
+        assert [int(n) for n in pins[name].split(".")] >= [int(n) for n in bound.split(".")], dep
 
 
 # ---------------------------------------------------------------- the web UI

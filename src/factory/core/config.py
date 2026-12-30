@@ -170,7 +170,9 @@ def sandbox_env(env: dict) -> dict[str, str]:
 class DeployConfig:
     enabled: bool = False
     releases_dir: str = "releases"
-    build_cmd: str = "python3 -m venv .venv && .venv/bin/pip install -q -e ."
+    # a release of an older commit has no constraints.txt: its dependencies are then not pinned
+    build_cmd: str = ("python3 -m venv .venv && .venv/bin/pip install -q -e . "
+                      "$(test ! -f constraints.txt || echo -c constraints.txt)")
     smoke_cmd: str = ".venv/bin/python -m factory.smoke"
     serve_cmd: str = ".venv/bin/python -m factory.cli serve"
     health_url: str = "http://127.0.0.1:8000/healthz"

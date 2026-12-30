@@ -249,7 +249,8 @@ The supervisor runs the live factory from `releases/<sha>/`, with a `current`
 symlink. After a merge to the `factory` target it builds a new release, runs
 the smoke test, restarts the service, polls `/healthz`, and rolls back on
 failure. While it works, a banner at the top of every page shows its progress
-and the page reloads when the new release is up.
+and the page reloads when the new release is up. The default build installs the
+versions pinned in `constraints.txt`.
 
 **Controls → Restart the factory** (permission `deploy.restart`) restarts the
 running release, for example to pick up changes to `factory.toml`. Runs in
