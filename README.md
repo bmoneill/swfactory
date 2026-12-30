@@ -252,6 +252,9 @@ failure. While it works, a banner at the top of every page shows its progress
 and the page reloads when the new release is up. The default build installs the
 versions pinned in `constraints.txt`.
 
+Stopping the supervisor (Ctrl-C or `kill`) also stops the server and any build
+in progress.
+
 **Controls → Restart the factory** (permission `deploy.restart`) restarts the
 running release, for example to pick up changes to `factory.toml`. Runs in
 progress are interrupted: their issues are marked `blocked` and need to be

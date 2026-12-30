@@ -13,6 +13,7 @@ from factory.core.config import DeployConfig, from_dict
 from factory.deploy import release, supervisor
 from factory.deploy.supervisor import Supervisor
 from factory.web.routes import views
+from factory.vcs.git import git
 from tests.test_web import login, make_client, token
 
 
@@ -168,6 +169,39 @@ def test_a_request_arriving_during_a_deploy_is_kept(sup, monkeypatch):
     monkeypatch.setattr(sup, "deploy", lambda sha: release.request_deploy(sup.cfg.data_dir, "second"))
     sup.handle_request()
     assert json.loads(sup.request.read_text())["sha"] == "second"
+
+
+# ---------------------------------------------------------------- building releases
+@pytest.fixture
+def repo(tmp_path):
+    r = tmp_path / "src"
+    git("init", "-q", "-b", "main", str(r))
+    (r / ".gitignore").write_text(".venv/\ndata/\n")
+    git("add", "-A", cwd=r)
+    git("commit", "-q", "-m", "first", cwd=r)
+    return r
+
+
+def commit(repo, name):
+    git("commit", "-q", "--allow-empty", "-m", name, cwd=repo)
+    return git("rev-parse", "HEAD", cwd=repo).strip()
+
+
+def test_build_output_that_is_not_utf8(repo, tmp_path):
+    sha = commit(repo, "x")
+    cfg = DeployConfig(build_cmd=r"printf 'caf\351'", smoke_cmd="")
+    assert release.build_release(cfg, str(repo), sha, tmp_path / "releases").name == sha[:12]
+    cfg.build_cmd += "; exit 1"
+    with pytest.raises(RuntimeError, match="caf\ufffd"):
+        release.build_release(cfg, str(repo), sha, tmp_path / "releases")
+
+
+def test_a_failed_clone_can_be_retried(repo, tmp_path):
+    sha, cfg = commit(repo, "x"), DeployConfig(build_cmd="", smoke_cmd="")
+    with pytest.raises(RuntimeError):
+        release.build_release(cfg, str(tmp_path / "missing"), sha, tmp_path / "releases")
+    assert list((tmp_path / "releases").iterdir()) == []
+    assert release.build_release(cfg, str(repo), sha, tmp_path / "releases").is_dir()
 
 
 # ---------------------------------------------------------------- pinned dependencies

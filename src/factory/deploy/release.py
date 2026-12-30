@@ -14,13 +14,19 @@ A supervisor that predates the status file writes none and counts as offline, th
 from __future__ import annotations
 
 import json
+import logging
 import os
+import shutil
+import signal
 import subprocess
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 from ..core.config import DeployConfig
 from ..vcs.git import git
+
+log = logging.getLogger("factory.release")
 
 HEARTBEAT_STALE = 10.0     # seconds without a heartbeat before the supervisor counts as offline
 RECENT = 600.0             # how long a finished deploy's outcome stays on the banner
@@ -102,20 +108,70 @@ def deploy_state(data_dir: Path, now: float | None = None) -> dict:
 
 
 # ---- supervisor side
-def build_release(cfg: DeployConfig, repo_url: str, sha: str, releases: Path) -> Path:
-    """Check out `sha` into releases/<sha>/ and run the build and smoke commands. Raises on failure."""
+def build_release(cfg: DeployConfig, repo_url: str, sha: str, releases: Path, hold=nullcontext) -> Path:
+    """Check out `sha` into releases/<sha>/ and run the build and smoke commands. Raises on failure. `hold` is a
+    context manager that holds back a stop signal (see Supervisor._hold)."""
     dest = releases / sha[:12]
     if not dest.exists():
         releases.mkdir(parents=True, exist_ok=True)
-        git("clone", "-q", repo_url, str(dest))
+        tmp = releases / f".{sha[:12]}.tmp"  # renamed when complete: an interrupted clone must not look like a release
+        shutil.rmtree(tmp, ignore_errors=True)
+        try:
+            git("clone", "-q", repo_url, str(tmp))
+            os.rename(tmp, dest)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
     git("checkout", "-q", sha, cwd=dest)
     for label, cmd in (("build", cfg.build_cmd), ("smoke", cfg.smoke_cmd)):
         if not cmd:
             continue
-        p = subprocess.run(cmd, shell=True, cwd=dest, capture_output=True, text=True)
-        if p.returncode != 0:
-            raise RuntimeError(f"release {label} failed:\n{(p.stdout + p.stderr)[-2000:]}")
+        code, out = _run(cmd, dest, hold)
+        if code != 0:
+            raise RuntimeError(f"release {label} failed:\n{out[-2000:]}")
     return dest
+
+
+def _run(cmd: str, cwd: Path, hold) -> tuple[int, str]:
+    """Run a shell command in a process group of its own, so that everything it started is stopped if we are."""
+    p = None
+    try:
+        with hold():
+            p = subprocess.Popen(cmd, shell=True, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 text=True, errors="replace", start_new_session=True)
+        out, err = p.communicate()
+    except BaseException:
+        if p:
+            stop_process(p, 5)
+        raise
+    return p.returncode, out + err
+
+
+def stop_process(p: subprocess.Popen, grace: float) -> None:
+    """Stop `p`, the leader of its own process group, and whatever it leaves behind. Only the leader gets the first
+    SIGTERM, so a server can finish with its own children (a git push, say) before they are stopped."""
+    p.terminate()
+    try:
+        p.wait(grace)
+    except subprocess.TimeoutExpired:
+        log.warning("process %s did not stop within %ss", p.pid, grace)
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        if not _signal_group(p, sig):
+            return
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            if not _signal_group(p, 0):
+                return
+            time.sleep(0.05)
+
+
+def _signal_group(p: subprocess.Popen, sig: int) -> bool:
+    """False if nothing is left in the group."""
+    p.poll()  # a dead leader that nobody waited for still counts as a member
+    try:
+        os.killpg(p.pid, sig)
+    except OSError:
+        return False
+    return True
 
 
 def write_status(data_dir: Path, status: dict) -> None:
