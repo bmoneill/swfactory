@@ -35,6 +35,11 @@ implement = "anthropic:claude-sonnet-5-5"
 review    = "anthropic:claude-sonnet-5-5"
 retro     = "anthropic:claude-sonnet-5-5"
 
+[max_output_tokens]          # optional: most tokens in one model reply, thinking included, per role (default 16000).
+                             # The budget reserves this much output before every call. Replies are not streamed, so
+                             # much larger values can time out
+# implement = 20000
+
 [budget]
 max_cost_per_run = 2.0
 max_cost_per_issue = 10.0          # all runs of one issue: attempts, re-queues, reviews

@@ -11,6 +11,9 @@ from pathlib import Path
 from .events import HookConfig, validate_hook
 
 ROLES = ("triage", "implement", "review", "retro")
+# Room for thinking plus a large file in one write_file call. Every model the built-in adapters price accepts it (the
+# lowest output limit is 16,384), and the budget reserves it in full before each call, so more would strand more budget.
+DEFAULT_MAX_OUTPUT_TOKENS = 16_000
 
 
 @dataclass
@@ -184,6 +187,7 @@ class Config:
     auth: AuthConfig = field(default_factory=AuthConfig)
     email: EmailConfig = field(default_factory=EmailConfig)
     models: dict[str, str] = field(default_factory=dict)
+    max_output_tokens: dict[str, int] = field(default_factory=dict)  # role -> most tokens in one model reply
     budget: BudgetConfig = field(default_factory=BudgetConfig)
     orchestrator: OrchestratorConfig = field(default_factory=OrchestratorConfig)
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
@@ -222,6 +226,9 @@ class Config:
     def model_for(self, role: str) -> str:
         return self.models.get(role) or "anthropic:claude-sonnet-5-5"
 
+    def max_output_for(self, role: str) -> int:
+        return self.max_output_tokens.get(role, DEFAULT_MAX_OUTPUT_TOKENS)
+
 
 def _build(cls, data: dict):
     known = {f.name for f in fields(cls)}
@@ -252,6 +259,12 @@ def from_dict(raw: dict, base_dir: Path | None = None) -> Config:
     if cfg.auth.two_factor == "auto":
         cfg.auth.two_factor = "off" if cfg.email.kind == "none" else "email"
     cfg.models = dict(raw.get("models", {}))
+    for role, v in raw.get("max_output_tokens", {}).items():
+        if role not in ROLES:
+            raise ValueError(f"max_output_tokens: unknown role {role!r} (expected one of {', '.join(ROLES)})")
+        cfg.max_output_tokens[role] = budget_value(f"max_output_tokens.{role}", v, int)
+        if not cfg.max_output_tokens[role]:
+            raise ValueError(f"max_output_tokens.{role}: must be at least 1")
     cfg.budget = _build(BudgetConfig, raw.get("budget", {}))
     for f in fields(BudgetConfig):
         setattr(cfg.budget, f.name, budget_value(f"budget.{f.name}", getattr(cfg.budget, f.name), type(f.default)))
