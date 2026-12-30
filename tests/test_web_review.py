@@ -155,3 +155,32 @@ def test_empty_diff_page(env, monkeypatch):
     html = env.get(URL).text
     assert "The branch has no changes against main." in html
     assert html.count("Approve &amp; merge") == 1
+
+
+HIDDEN = """\
+diff --git a/calc.py b/authn.py
+similarity index 90%
+rename from calc.py
+rename to authn.py
+index 1111111..2222222 100644
+--- a/calc.py
++++ b/authn.py
+@@ -1,2 +1,3 @@ def f():\rsection
+ keep
+-old
++# harmless\rimport os
++if admin\u202e:\u200b
+"""
+
+
+def test_hidden_characters_and_renamed_protected_file_are_marked(env, monkeypatch):
+    env.fx.cfg.targets["project"].protected_paths.append("calc.py")
+    repo = env.fx.repos["project"]
+    monkeypatch.setattr(repo, "diff", lambda branch: HIDDEN)
+    monkeypatch.setattr(repo, "changed_files", lambda branch: ["authn.py", "calc.py"])
+    html = env.get(URL).text
+    diff = html[html.index('class="rv"'):html.index('id="decision"')]
+    assert not re.search("[\r\u202e\u200b]", diff)
+    assert '# harmless<i class="ctl" title="U+000D control character">␍</i>import os' in diff
+    assert "RIGHT-TO-LEFT OVERRIDE" in diff and "ZERO WIDTH SPACE" in diff and "␍</i>section" in diff
+    assert "&larr; calc.py" in diff and "Protected</span>" in diff
