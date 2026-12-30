@@ -8,6 +8,8 @@ from contextlib import contextmanager
 from datetime import datetime, UTC
 from pathlib import Path
 
+from .files import private_file, restrict
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs(
   id TEXT PRIMARY KEY, target TEXT, issue_id TEXT, role TEXT, model TEXT,
@@ -71,6 +73,9 @@ class Db:
         self.path = str(path)
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+            private_file(Path(self.path))  # it holds password hashes; sqlite gives -wal and -shm the same mode
+            for suffix in ("-wal", "-shm"):
+                restrict(Path(self.path + suffix))
         self._lock = threading.RLock()
         self._mem = sqlite3.connect(":memory:", check_same_thread=False) if self.path == ":memory:" else None
         with self._c() as c:

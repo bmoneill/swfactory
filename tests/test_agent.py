@@ -1,10 +1,10 @@
 import pytest
 
-from factory.agents.loop import run_agent
+from factory.agents.loop import MAX_CUT_OFF, run_agent
 from factory.agents.tools import ToolContext, execute
 from factory.core.config import from_dict
 from factory.core.models import Status
-from factory.llm.providers.fake import FakeLLM, call, text
+from factory.llm.providers.fake import FakeLLM, call, calls, text
 from factory.runtime import Factory, bootstrap_repos
 from factory.sandbox.local import LocalSandbox
 
@@ -47,6 +47,60 @@ def test_step_limit_and_no_finish(fx, tmp_path):
     r = run_agent(llm=FakeLLM(lambda *a: text("hm")), system="s", user_message="u", allowed=["finish"], ctx=ctx,
                   max_steps=5, record=lambda *a: None)
     assert r.stop_reason == "no_finish"
+
+
+def _stopped(resp, reason, detail=""):
+    resp.stop_reason, resp.detail = reason, detail
+    return resp
+
+
+def test_cut_off_tool_calls_are_not_run(fx, tmp_path):
+    ctx = make_ctx(fx, tmp_path)
+    llm = FakeLLM([_stopped(calls(("write_file", {"path": "a", "content": "x"}), ("write_file", {"path": "b"})), "max_tokens"),
+                   _stopped(text("thinking about"), "max_tokens"),
+                   call("write_file", path="a", content="xy"), call("finish", summary="done")])
+    r = run_agent(llm=llm, system="s", user_message="u", allowed=["write_file", "finish"], ctx=ctx, max_steps=9,
+                  record=lambda *a: None, max_tokens=500)
+    assert r.stop_reason == "finish"
+    answers = llm.calls[1]["messages"][-1]  # every call is answered, and the model learns why
+    assert answers.role == "tool" and len(answers.content) == 2
+    assert all(b.is_error and "limit of 500 tokens" in b.content for b in answers.content)
+    assert llm.calls[2]["messages"][-1].role == "user" and "cut off" in llm.calls[2]["messages"][-1].text
+    assert (tmp_path / "ws" / "a").read_text() == "xy" and not (tmp_path / "ws" / "b").exists()
+
+
+def test_repeated_cut_offs_end_the_run(fx, tmp_path):
+    ctx, rec = make_ctx(fx, tmp_path), []
+    llm = FakeLLM(lambda *a: _stopped(call("finish", summary="half a su"), "max_tokens"))
+    r = run_agent(llm=llm, system="s", user_message="u", allowed=["finish"], ctx=ctx, max_steps=9,
+                  record=lambda k, p: rec.append((k, p)))
+    assert r.stop_reason == "max_tokens" and r.steps == len(llm.calls) == MAX_CUT_OFF
+    assert "[max_output_tokens]" in r.error and rec[-1][0] == "stop" and ctx.done is None
+
+
+@pytest.mark.parametrize("reason,expected", [("refusal", "refusal"), ("context_window", "context_window"),
+                                             ("something_new", "llm_error")])
+def test_early_stops_end_the_run_without_running_tools(fx, tmp_path, reason, expected):
+    ctx = make_ctx(fx, tmp_path)
+    llm = FakeLLM([_stopped(call("finish", summary="done"), reason, "why")])
+    r = run_agent(llm=llm, system="s", user_message="u", allowed=["finish"], ctx=ctx, max_steps=5, record=lambda *a: None)
+    assert r.stop_reason == expected and r.error == f"the model stopped early: {reason} (why)" and ctx.done is None
+
+
+def test_role_output_limit_reaches_the_model(fx, monkeypatch):
+    from factory.agents.context import Context
+    from factory.agents.roles.base import execute_role
+    seen = []
+
+    class Llm:
+        def complete(self, **kw):
+            seen.append(kw["max_tokens"])
+            return call("finish", summary="done")
+    monkeypatch.setattr(fx, "llm", lambda *a: Llm())
+    fx.cfg.max_output_tokens["review"] = 1234
+    for role in ("review", "triage"):
+        execute_role(fx, role=role, target="project", issue_id=None, root=None, context=Context({}, "u", {}))
+    assert seen == [1234, 16_000]
 
 
 def test_sandbox_blocks_escape_and_git(fx, tmp_path):

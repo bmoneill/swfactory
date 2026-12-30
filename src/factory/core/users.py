@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from .db import Db, now
 
 PERMS = ("issues.create", "issues.triage", "review.merge", "feedback.manage",
-         "controls.manage", "deploy.restart", "rollback", "users.manage")
+         "controls.manage", "deploy.restart", "users.manage")
 PERM_LABELS = {
     "issues.create": "Propose issues",
     "issues.triage": "Accept / reject issues, answer questions (gate 1)",
@@ -25,7 +25,6 @@ PERM_LABELS = {
     "feedback.manage": "Add and dismiss agent feedback",
     "controls.manage": "Pause the factory, change budgets",
     "deploy.restart": "Restart the factory",
-    "rollback": "Roll back merged changes",
     "users.manage": "Manage users and permissions",
 }
 ROLES: dict[str, tuple[str, ...]] = {
@@ -33,7 +32,7 @@ ROLES: dict[str, tuple[str, ...]] = {
     "contributor": ("issues.create", "feedback.manage"),
     "reviewer": ("issues.create", "issues.triage", "review.merge", "feedback.manage"),
     "operator": ("issues.create", "issues.triage", "review.merge", "feedback.manage",
-                 "controls.manage", "deploy.restart", "rollback"),
+                 "controls.manage", "deploy.restart"),
     "admin": PERMS,
 }
 
@@ -107,7 +106,9 @@ class User:
 
 
 def _user(r) -> User:
-    return User(r["id"], r["username"], r["email"], r["password_hash"], frozenset(json.loads(r["perms"])),
+    # rows may hold permissions that no longer exist ("rollback"): drop them, so that roles still match
+    perms = frozenset(json.loads(r["perms"])).intersection(PERMS)
+    return User(r["id"], r["username"], r["email"], r["password_hash"], perms,
                 bool(r["disabled"]), bool(r["must_change"]), r["temp_expires"], r["epoch"], r["invite_state"],
                 r["last_login"], r["created"] or "", r["created_by"] or "")
 

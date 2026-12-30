@@ -179,6 +179,11 @@ of it. Do not change the bind address without one.
 If you see `warning: no admin password hash configured`, step 5 was skipped.
 Set the variable and restart.
 
+When `public_url` is an https address, cookies carry the `Secure` flag. Some
+browsers, such as Safari, then refuse to sign in at `http://127.0.0.1:8000`.
+Use the https address, or set `secure_cookies = false` in `[server]` for a
+trial without TLS.
+
 #### Email sign-in codes
 
 By default, signing in is a password followed by a 6-digit code emailed to
@@ -249,7 +254,16 @@ The supervisor runs the live factory from `releases/<sha>/`, with a `current`
 symlink. After a merge to the `factory` target it builds a new release, runs
 the smoke test, restarts the service, polls `/healthz`, and rolls back on
 failure. While it works, a banner at the top of every page shows its progress
-and the page reloads when the new release is up.
+and the page reloads when the new release is up. The default build installs the
+versions pinned in `constraints.txt`.
+
+With `enabled = false` in `[deploy]`, a merge is not deployed. Restarts still
+work, and `factory release <sha>` still builds a release by hand. Set
+`keep_releases` to delete old releases after a successful deploy. The running
+release and the one before it are always kept. The default, 0, deletes nothing.
+
+Stopping the supervisor (Ctrl-C or `kill`) also stops the server and any build
+in progress.
 
 **Controls → Restart the factory** (permission `deploy.restart`) restarts the
 running release, for example to pick up changes to `factory.toml`. Runs in

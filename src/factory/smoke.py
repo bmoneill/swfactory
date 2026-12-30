@@ -65,12 +65,13 @@ def _register_scripts() -> None:
     fake.SCRIPTS["smoke-retro"] = lambda: FakeLLM(retro)
 
 
-def run_smoke(workdir: Path) -> dict:
+def run_smoke(workdir: Path, sandbox: dict | None = None, test_cmd: str = "") -> dict:
+    """By default everything runs unsandboxed on the host; pass a `[sandbox]` table and a test command that works
+    in its image to check a real sandbox (see tests/test_sandbox.py)."""
     os.environ["FACTORY_ALLOW_UNSAFE"] = "1"  # smoke only: LocalSandbox refuses to run otherwise
     _register_scripts()
     repos = workdir / "repos"
-    py = sys.executable
-    test_cmd = f"{py} -m unittest discover -q"
+    test_cmd = test_cmd or f"{sys.executable} -m unittest discover -q"
     targets = {}
     for name in ("project", "factory"):
         targets[name] = {"code_repo": str(repos / f"{name}.git"), "issues_repo": str(repos / f"{name}-issues.git"),
@@ -78,7 +79,7 @@ def run_smoke(workdir: Path) -> dict:
                          "is_factory": name == "factory"}
     cfg = from_dict({"server": {"data_dir": str(workdir / "data")},
                      "models": {r: f"fake:smoke-{r}" for r in ("triage", "implement", "review", "retro")},
-                     "sandbox": {"kind": "local"},
+                     "sandbox": sandbox or {"kind": "local"},
                      "orchestrator": {"max_attempts": 2, "max_steps": 20},
                      "targets": targets}, base_dir=workdir)
     bootstrap_repos(cfg)

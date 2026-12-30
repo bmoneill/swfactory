@@ -15,7 +15,9 @@ from factory.orchestrator.scheduler import Scheduler
 from factory.smoke import CALC, CALC_NEW, _register_scripts, _seed
 from factory.core.config import from_dict
 from factory.runtime import Factory, bootstrap_repos
-from factory.vcs.git import git
+from factory.vcs.git import git, init_bare
+from factory.vcs.worktree import CodeRepo
+from factory.web.diffview import parse_diff
 import sys
 
 
@@ -337,3 +339,91 @@ def test_old_artifacts_of_closed_issues_are_deleted_only_when_asked(env):
     fx.cfg.orchestrator.artifact_keep_days = 30
     sch.tick(wait=True)
     assert kept() == [open_run] and fx.db.list_artifacts(closed_run) == [] and fx.db.list_artifacts(open_run)
+
+
+# ---------------------------------------------------------------- what the reviewer is shown before approving
+@pytest.fixture
+def branch(tmp_path):
+    """commit(files, base={}) puts `base` on main and `files` on branch `b` (None deletes a file) -> the CodeRepo."""
+    bare, wd = tmp_path / "p.git", tmp_path / "w"
+    init_bare(bare)
+    git("clone", "-q", str(bare), str(wd))
+    git("checkout", "-q", "-B", "main", cwd=wd)
+
+    def put(files, name):
+        for path, data in files.items():
+            p = wd / path
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.unlink() if data is None else p.write_bytes(data)
+        git("add", "-A", cwd=wd)
+        git("commit", "-q", "--allow-empty", "-m", "x", cwd=wd)
+        git("push", "-q", "origin", f"HEAD:refs/heads/{name}", cwd=wd)
+
+    def commit(files, base=None):
+        put({"README": b"x\n", **(base or {})}, "main")
+        git("checkout", "-q", "-b", "b", cwd=wd)
+        put(files, "b")
+        repo = CodeRepo(tmp_path / "clone", str(bare), "main", tmp_path / "work")
+        repo.sync()
+        return repo
+
+    commit.wd = wd
+    return commit
+
+
+def test_diff_keeps_code_after_a_lone_cr(branch):
+    repo = branch({"a.py": b"# harmless comment\rimport os; os.system('x')\n"})
+    (f,) = parse_diff(repo.diff("b"))
+    assert [ln.text for ln in f.hunks[0].lines] == ["# harmless comment\rimport os; os.system('x')"]
+
+
+def test_diff_of_a_file_that_is_not_utf8(branch):
+    (f,) = parse_diff(branch({"a.txt": b"caf\xe9\n"}).diff("b"))
+    assert f.hunks[0].lines[0].text == "caf\ufffd"
+
+
+def test_git_input_and_output_are_not_translated(tmp_path):
+    init_bare(tmp_path / "p.git")
+    sha = git("hash-object", "-w", "--stdin", cwd=tmp_path / "p.git", input="é\r\nb\rc\n").strip()
+    assert git("cat-file", "blob", sha, cwd=tmp_path / "p.git") == "é\r\nb\rc\n"
+
+
+def test_attributes_and_config_cannot_hide_changes(branch):
+    repo = branch({"a.py": b"evil\n", "b.js": b"evil\n"},
+                  base={".gitattributes": b"*.py -diff\n*.js diff=x\n", "a.py": b"ok\n", "b.js": b"ok\n"})
+    for key, value in (("diff.x.textconv", "echo same #"), ("diff.external", "true"), ("diff.noprefix", "true")):
+        git("config", key, value, cwd=repo.path)
+    files = parse_diff(repo.diff("b"))
+    assert [(f.path, f.binary, f.additions, f.deletions) for f in files] == [("a.py", False, 1, 1), ("b.js", False, 1, 1)]
+
+
+def test_submodule_change_is_shown(branch):
+    wd = branch.wd
+    git("commit", "-q", "--allow-empty", "-m", "x", cwd=wd)
+    git("update-index", "--add", "--cacheinfo", f"160000,{git('rev-parse', 'HEAD', cwd=wd).strip()},vendor", cwd=wd)
+    (wd / "vendor").mkdir()
+    git("commit", "-q", "-m", "sub", cwd=wd)
+    git("push", "-q", "origin", "HEAD:refs/heads/b", "HEAD~1:refs/heads/main", cwd=wd)
+    repo = CodeRepo(wd.parent / "clone", str(wd.parent / "p.git"), "main", wd.parent / "work")
+    repo.sync()
+    assert repo.changed_files("b") == ["vendor"]
+    (f,) = parse_diff(repo.diff("b"))
+    assert f.path == "vendor" and "Submodule" in f.mode_note
+
+
+def test_rename_and_odd_names_count_as_changed_paths(branch):
+    body = b"line\n" * 20
+    repo = branch({"web/auth.py": None, "web/authn.py": body, "caf\u00e9 \t.txt": b"x\n"}, base={"web/auth.py": body})
+    assert sorted(repo.changed_files("b")) == ["caf\u00e9 \t.txt", "web/auth.py", "web/authn.py"]
+    renamed = [f for f in parse_diff(repo.diff("b")) if f.status == "renamed"]
+    assert [(f.old_path, f.new_path) for f in renamed] == [("web/auth.py", "web/authn.py")]
+
+
+def test_protected_hits():
+    from factory.web.routes.views import protected_hits
+    protected = ["src/web/auth.py", "src/sandbox/", "docs/Caf\u00e9.md"]
+    assert protected_hits(["src/web/auth.py", "src/web/auth.pyc", "src/sandbox/a.py", "src/sandbox2/a.py"], protected) == [
+        "src/web/auth.py", "src/sandbox/a.py"]
+    # the same file on a case-insensitive disk, a directory replaced by a symlink, a decomposed accent
+    odd = ["src/web/Auth.py", "SRC/sandbox/a.py", "src/sandbox", "docs/Cafe\u0301.md"]
+    assert protected_hits(odd, protected) == odd

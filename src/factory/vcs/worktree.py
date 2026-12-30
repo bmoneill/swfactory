@@ -20,6 +20,12 @@ from ..sandbox.base import SandboxError, confine
 from .git import GitError, git
 
 
+# What a human approves must be the whole change. These override host config and HARDENING's ignoreSubmodules, which
+# would leave a moved submodule out. Comparing two commits never runs git inside a submodule.
+DIFF_FLAGS = ("--ignore-submodules=none", "--submodule=short", "--no-ext-diff", "--no-textconv", "--no-color",
+              "--src-prefix=a/", "--dst-prefix=b/")
+
+
 class UnsafeWorktreeError(RuntimeError):
     """The worktree contains something the host refuses to hand to git (e.g. a nested repository)."""
 
@@ -43,6 +49,10 @@ class CodeRepo:
                 git("clone", "-q", self.remote, str(self.path))
             git("config", "user.name", "Software Factory", cwd=self.path)
             git("config", "user.email", "factory@localhost", cwd=self.path)
+            # outranks every .gitattributes in the repo, where `-diff` would reduce a file to "Binary files differ"
+            info = self.path / ".git" / "info"
+            info.mkdir(exist_ok=True)
+            (info / "attributes").write_text("* !diff\n")
             self.work_dir.mkdir(parents=True, exist_ok=True)
 
     def sync(self) -> None:
@@ -201,11 +211,13 @@ class CodeRepo:
                 cwd=self.path)
 
     def diff(self, branch: str) -> str:
-        return git("diff", f"{self.main_ref}...origin/{branch}", cwd=self.path)
+        return git("diff", *DIFF_FLAGS, f"{self.main_ref}...origin/{branch}", cwd=self.path)
 
     def changed_files(self, branch: str) -> list[str]:
-        out = git("diff", "--name-only", f"{self.main_ref}...origin/{branch}", cwd=self.path)
-        return [l for l in out.splitlines() if l]
+        """Every path the branch touches. A rename counts as both its old and its new path."""
+        out = git("diff", *DIFF_FLAGS, "--name-only", "--no-renames", "-z", f"{self.main_ref}...origin/{branch}",
+                  cwd=self.path)
+        return [p for p in out.split("\0") if p]
 
     def tracked_files(self, wt: Path) -> list[str]:
         return [l for l in self.git_in(wt, "ls-files").splitlines() if l]

@@ -7,6 +7,7 @@ from pathlib import Path
 from .core.config import Config
 from .core.db import Db
 from .core.events import EventBus
+from .core.files import private_dir
 from .issues.store import IssueStore
 from .llm.base import MeteredClient
 from .llm.pricing import Price
@@ -41,7 +42,7 @@ class Factory:
     def __init__(self, cfg: Config):
         self.cfg = cfg
         d = cfg.data_dir
-        d.mkdir(parents=True, exist_ok=True)
+        private_dir(d)
         self.db = Db(d / "factory.db")
         self.budget = Budget(cfg.budget, self.db)
         self.events = EventBus(cfg.hooks, self.db, cfg.server.public_url)
