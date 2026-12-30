@@ -14,6 +14,8 @@ TRANSITIONS: dict[tuple[Status, Status], frozenset[str]] = {
     (S.PROPOSED, S.REJECTED): frozenset({HUMAN}),
     (S.ACCEPTED, S.IN_PROGRESS): frozenset({ORCHESTRATOR}),
     (S.CHANGES_REQUESTED, S.IN_PROGRESS): frozenset({ORCHESTRATOR}),
+    (S.ACCEPTED, S.REJECTED): frozenset({HUMAN}),            # cancel queued work before an agent claims it
+    (S.CHANGES_REQUESTED, S.REJECTED): frozenset({HUMAN}),
     (S.IN_PROGRESS, S.IN_REVIEW): frozenset({ORCHESTRATOR}),
     (S.IN_PROGRESS, S.BLOCKED): frozenset({ORCHESTRATOR}),
     (S.IN_PROGRESS, S.NEEDS_INFO): frozenset({AGENT, ORCHESTRATOR}),
@@ -31,6 +33,8 @@ HUMAN_ONLY_TARGETS = frozenset({S.ACCEPTED, S.MERGED})
 REASON_REQUIRED = frozenset({S.REJECTED, S.CHANGES_REQUESTED})
 OPEN_STATES = frozenset({S.PROPOSED, S.ACCEPTED, S.IN_PROGRESS, S.NEEDS_INFO,
                          S.IN_REVIEW, S.CHANGES_REQUESTED, S.BLOCKED})
+# only where a human must decide again before an agent acts on the text, so accepted text never changes
+EDITABLE_STATES = frozenset({S.PROPOSED, S.NEEDS_INFO, S.BLOCKED})
 
 
 class TransitionError(Exception):
@@ -48,6 +52,15 @@ def check_transition(frm: Status, to: Status, actor: str, reason: str = "") -> N
         raise TransitionError(f"only a human may move an issue to {to.value}")
     if to in REASON_REQUIRED and not reason.strip():
         raise TransitionError(f"a reason is required for {to.value}")
+
+
+def check_edit(status: Status, actor: str) -> None:
+    """Agents act on the text a human accepted, so only a human may change it, and only before the next decision."""
+    cls = actor_class(actor)
+    if cls != HUMAN:
+        raise TransitionError(f"{cls} may not edit an issue")
+    if status not in EDITABLE_STATES:
+        raise TransitionError(f"an issue that is {status.value} cannot be edited")
 
 
 def check_create(status: Status, actor: str) -> None:

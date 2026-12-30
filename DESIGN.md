@@ -72,9 +72,10 @@ Reason: valid, reproducible   # required for reject / request-changes
 Run: r_20261209_0031          # optional
 Branch: agent/0042-fix-login  # optional
 Head-SHA: 3f9c2ab             # on in_review / merged
+Fields: title, body           # on edit
 ```
 
-The subject is human-readable; the trailers are the machine-readable record (git trailer syntax, readable with `git log --format=%(trailers)`). `IssueStore` is the only code that writes these commits, and it rejects a transition whose `Actor` class is not allowed by the state machine. The human-decision audit (who accepted, who merged, and the SHA they reviewed) is therefore just `git log --grep '^Action: transition'`. Commits to the issues repo are never rewritten or force-pushed.
+The subject is human-readable; the trailers are the machine-readable record (git trailer syntax, readable with `git log --format=%(trailers)`). `IssueStore` is the only code that writes these commits, and it rejects a transition whose `Actor` class is not allowed by the state machine. It collapses line breaks and control characters in the subject and in every trailer value to a space, so text from a user or an agent cannot forge a trailer. The human-decision audit (who accepted, who merged, and the SHA they reviewed) is therefore just `git log --grep '^Action: transition'`. Commits to the issues repo are never rewritten or force-pushed.
 
 ### State machine (`core/statemachine.py`)
 
@@ -100,7 +101,12 @@ Each transition declares which **actor class** may perform it (`human`, `orchest
 - `proposed → accepted|rejected`: `human` only (validity decision).
 - `in_progress → needs_info`: `agent`/`orchestrator` only (asks a clarifying question as a comment).
 - `needs_info → accepted`: `human` only (answering; the issue is re-queued with the answer in context).
+- `accepted|changes_requested → rejected`: `human` only, reason required (cancels queued work). The claim takes the same store lock, so either the cancel or the claim wins, never both.
 - `in_review → merged`: `human` only, performed by the server (see §7).
+
+A comment that explains a transition (a decision, an answer) is written under the same lock, and not at all if the transition is refused.
+
+Agents act on an issue's text, so changing it is gated too. Only a `human` may edit an issue, and only while it is `proposed`, `needs_info` or `blocked`, where a human must decide again before an agent acts on it. The author can edit their own issue while it is `proposed`; every other edit needs the triage permission. Accepting is refused if the title, description or human comments changed after the page was opened. The title is fixed once the issue has a branch, because the branch is named after it.
 
 Agent-created issues always enter as `proposed`. Admins creating an issue in the UI get a "create and accept" checkbox (creating it *is* their validity decision; recorded as such in the commit trailers: `Action: create`, `To: accepted`, `Actor: human:<user>`).
 
@@ -239,8 +245,8 @@ FastAPI + Jinja2 + HTMX; everything except `/login` (and `/healthz`) requires a 
 
 - **Issues** — one list across both targets; filter by target, status, origin (human/agent); search.
 - **New issue** — title, body, target, labels, optional "create and accept".
-- **Issue detail** — body, timeline (rendered from the issue's git history: transitions and comments, with actor and reason), runs and costs. Triage buttons when `proposed`: *Accept* / *Reject (reason required)*. When `needs_info`: the agent's question with an answer box that re-queues the issue.
-- **Review** (when `in_review`) — diff of branch vs `main`, test output, advisory agent review, protected-path warnings, run transcript link. Buttons: *Approve & merge*, *Request changes* (comment → back to `accepted`/in_progress with feedback), *Reject*.
+- **Issue detail** — body, timeline (rendered from the issue's git history: transitions and comments, with actor and reason), runs and costs. Triage buttons when `proposed`: *Accept* / *Reject (reason required)*. When `needs_info`: the agent's question with an answer box that re-queues the issue. When `accepted` or `changes_requested`: *Cancel issue (reason required)*. Comment and edit forms, subject to the edit rules in §3; commenting needs `issues.create`, plus `issues.triage` once an agent acts on the issue next (`accepted`, `changes_requested`, `in_progress`).
+- **Review** (when `in_review`) — diff of branch vs `main`, test output, advisory agent review, protected-path warnings, run transcript link. Buttons: *Approve & merge*, *Request changes* (comment → back to `accepted`/in_progress with feedback), *Reject*. One merge runs at a time per target, in a worker thread so the UI keeps answering. A second approval is refused, not queued, and so is any other decision on an issue that is being merged.
 - **Runs** — transcripts, token/cost, outcome.
 - **Controls** — pause/resume orchestrator, budgets, current deployed factory version, supervisor status and a restart button (`deploy.restart`; runs in progress are interrupted and their issues marked `blocked`).
 

@@ -6,8 +6,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
 from ...core.models import Status, human
-from ...core.statemachine import TransitionError
+from ...core.statemachine import EDITABLE_STATES, TransitionError
 from ...deploy.release import deploy_state, request_restart
+from ...issues.store import CHANGED, revision
 from ...orchestrator import artifacts as artifact_store
 from ...orchestrator.budget import LIMITS
 from ...orchestrator.merge import MergeError, merge_issue
@@ -25,7 +26,9 @@ def render(request: Request, name: str, session: dict | None = None, status_code
     return request.app.state.templates.TemplateResponse(request, name, ctx, status_code=status_code)
 
 
-async def form(request: Request, session: dict) -> dict:
+async def form(request: Request, session: dict = Depends(require_user)) -> dict:
+    """The posted fields, CSRF-checked. As a dependency (after the route's permission) it lets a route that runs git or
+    a merge be a plain `def`, which runs in the threadpool instead of blocking the event loop."""
     f = await request.form()
     check_csrf(session, f.get("csrf"))
     return dict(f)
@@ -124,9 +127,8 @@ def new_issue_page(request: Request, session=Depends(require_perm("issues.create
 
 
 @router.post("/issues/new")
-async def new_issue(request: Request, session=Depends(require_perm("issues.create"))):
+def new_issue(request: Request, session=Depends(require_perm("issues.create")), f: dict = Depends(form)):
     fx = request.app.state.fx
-    f = await form(request, session)
     target = f.get("target", "")
     if target not in fx.stores:
         raise HTTPException(400, "unknown target")
@@ -150,6 +152,7 @@ def issue_detail(request: Request, target: str, iid: str, session=Depends(requir
     questions = [c for c in issue.comments if c.kind == "question"]
     return render(request, "issue.html", session, issue=issue, timeline=build_timeline(fx.stores[target], issue, runs),
                   runs=run_rows(runs), cost=fx.db.issue_cost(target, iid), question=questions[-1] if questions else None,
+                  rev=revision(issue), can_comment=may_comment(session, issue), can_edit=may_edit(session, issue),
                   msg=request.query_params.get("msg", ""), err=request.query_params.get("err", ""))
 
 
@@ -173,52 +176,110 @@ def issue_live(request: Request, target: str, iid: str, part: str, session=Depen
     return resp
 
 
-def _human_transition(request, session, target, iid, to: Status, reason: str = "", comment_kind: str = ""):
-    fx = request.app.state.fx
-    store = fx.stores[target]
-    actor = human(session["user"])
+# An agent reads these issues' text and comments with no further human decision in between.
+AGENT_NEXT = frozenset({Status.ACCEPTED, Status.CHANGES_REQUESTED, Status.IN_PROGRESS})
+
+
+def may_comment(session: dict, issue) -> bool:
+    perms = session["perms"]
+    return "issues.create" in perms and ("issues.triage" in perms or issue.status not in AGENT_NEXT)
+
+
+def may_edit(session: dict, issue) -> bool:
+    """A triager can edit any issue in an editable state; others only their own, while it is proposed."""
+    perms, own = session["perms"], issue.status == Status.PROPOSED and issue.origin == human(session["user"])
+    return issue.status in EDITABLE_STATES and "issues.create" in perms and ("issues.triage" in perms or own)
+
+
+def stale(f: dict, issue) -> bool:
+    """The form was opened on a version of the issue that is no longer current."""
+    return f.get("rev", "") not in ("", revision(issue))
+
+
+def _human_transition(request, session, issue, to: Status, reason: str = "", comment: str = "", kind: str = ""):
+    """`issue` is what the route checked; the store refuses if it has changed since."""
+    store = request.app.state.fx.stores[issue.target]
     try:
-        if reason and comment_kind:
-            store.comment(iid, author=actor, body=reason, kind=comment_kind)
-        store.transition(iid, to, actor=actor, reason=reason)
+        store.transition(issue.id, to, actor=human(session["user"]), reason=reason, comment=comment, kind=kind,
+                         expect=revision(issue))
     except (TransitionError, KeyError) as e:
-        return back(target, iid, err=str(e))
-    return back(target, iid, msg=f"Issue is now {to.value}")
+        return back(issue.target, issue.id, err=str(e))
+    return back(issue.target, issue.id, msg=f"Issue is now {to.value}")
 
 
 @router.post("/issues/{target}/{iid}/accept")
-async def accept(request: Request, target: str, iid: str, session=Depends(require_perm("issues.triage"))):
-    f = await form(request, session)
+def accept(request: Request, target: str, iid: str, session=Depends(require_perm("issues.triage")),
+           f: dict = Depends(form)):
     issue = get_issue(request, target, iid)
-    to = Status.ACCEPTED
-    return _human_transition(request, session, target, iid, to, f.get("reason", ""),
-                             "decision" if f.get("reason") else "")
+    if stale(f, issue):
+        return back(target, iid, err=CHANGED)
+    reason = f.get("reason", "")
+    return _human_transition(request, session, issue, Status.ACCEPTED, reason, reason, "decision")
 
 
 @router.post("/issues/{target}/{iid}/reject")
-async def reject(request: Request, target: str, iid: str, session=Depends(require_perm("issues.triage"))):
-    f = await form(request, session)
-    return _human_transition(request, session, target, iid, Status.REJECTED, f.get("reason", ""), "decision")
+def reject(request: Request, target: str, iid: str, session=Depends(require_perm("issues.triage")),
+           f: dict = Depends(form)):
+    """Gate 1, and also how queued work (accepted or changes requested) is cancelled."""
+    issue = get_issue(request, target, iid)
+    if issue.status == Status.IN_REVIEW:  # gate 2 has its own permission
+        return back(target, iid, err="this issue is in review; decide on the review page")
+    reason = f.get("reason", "")
+    return _human_transition(request, session, issue, Status.REJECTED, reason, reason, "decision")
 
 
 @router.post("/issues/{target}/{iid}/answer")
-async def answer(request: Request, target: str, iid: str, session=Depends(require_perm("issues.triage"))):
-    f = await form(request, session)
+def answer(request: Request, target: str, iid: str, session=Depends(require_perm("issues.triage")),
+           f: dict = Depends(form)):
     issue = get_issue(request, target, iid)
     if issue.status != Status.NEEDS_INFO or not f.get("answer", "").strip():
         return back(target, iid, err="nothing to answer")
-    store = request.app.state.fx.stores[target]
-    store.comment(iid, author=human(session["user"]), body=f["answer"], kind="answer")
-    return _human_transition(request, session, target, iid, Status.ACCEPTED)
+    return _human_transition(request, session, issue, Status.ACCEPTED, comment=f["answer"], kind="answer")
 
 
 @router.post("/issues/{target}/{iid}/retry")
-async def retry(request: Request, target: str, iid: str, session=Depends(require_perm("issues.triage"))):
+def retry(request: Request, target: str, iid: str, session=Depends(require_perm("issues.triage")),
+          f: dict = Depends(form)):
     """Human re-queues a blocked issue."""
-    await form(request, session)
     issue = get_issue(request, target, iid)
+    if issue.status != Status.BLOCKED:
+        return back(target, iid, err="issue is not blocked")
     to = Status.CHANGES_REQUESTED if issue.branch else Status.ACCEPTED
-    return _human_transition(request, session, target, iid, to, "retry after block")
+    return _human_transition(request, session, issue, to, "retry after block")
+
+
+@router.post("/issues/{target}/{iid}/comment")
+def comment(request: Request, target: str, iid: str, session=Depends(require_perm("issues.create")),
+            f: dict = Depends(form)):
+    issue = get_issue(request, target, iid)
+    if not may_comment(session, issue):
+        raise HTTPException(403, "an agent acts on this issue next, so commenting needs permission to accept issues")
+    if not f.get("body", "").strip():
+        return back(target, iid, err="a comment cannot be empty")
+    try:
+        request.app.state.fx.stores[target].comment(iid, author=human(session["user"]), body=f["body"],
+                                                    expect=revision(issue))
+    except (TransitionError, KeyError) as e:
+        return back(target, iid, err=str(e))
+    return back(target, iid, msg="Comment added")
+
+
+@router.post("/issues/{target}/{iid}/edit")
+def edit(request: Request, target: str, iid: str, session=Depends(require_perm("issues.create")),
+         f: dict = Depends(form)):
+    issue = get_issue(request, target, iid)
+    if issue.status not in EDITABLE_STATES:
+        return back(target, iid, err=f"an issue that is {issue.status.value} cannot be edited")
+    if not may_edit(session, issue):
+        raise HTTPException(403, "you can edit only your own issues, and only while they are proposed")
+    if stale(f, issue):
+        return back(target, iid, err=CHANGED)
+    try:
+        request.app.state.fx.stores[target].edit(iid, actor=human(session["user"]), title=f.get("title"),
+                                                 body=f.get("body"), expect=revision(issue))
+    except (ValueError, TransitionError, KeyError) as e:
+        return back(target, iid, err=str(e))
+    return back(target, iid, msg="Issue saved")
 
 
 # ---------------------------------------------------------------- review
@@ -250,13 +311,22 @@ def review_page(request: Request, target: str, iid: str, session=Depends(require
                   err=request.query_params.get("err", ""))
 
 
+def _review_err(target: str, iid: str, err: str):
+    return RedirectResponse(f"/issues/{target}/{iid}/review?err={_q(err[:400])}", status_code=303)
+
+
 @router.post("/issues/{target}/{iid}/merge")
-async def approve(request: Request, target: str, iid: str, session=Depends(require_perm("review.merge"))):
-    f = await form(request, session)
-    try:
-        sha = merge_issue(request.app.state.fx, target, iid, f.get("sha", ""), human(session["user"]))
-    except MergeError as e:
-        return RedirectResponse(f"/issues/{target}/{iid}/review?err={_q(str(e)[:400])}", status_code=303)
+def approve(request: Request, target: str, iid: str, session=Depends(require_perm("review.merge")),
+            f: dict = Depends(form)):
+    with request.app.state.claims.take(target, (target, iid)) as free:  # one merge at a time per target
+        if not free:
+            return _review_err(target, iid, "A merge is already running for this target. Try again when it is done.")
+        if get_issue(request, target, iid).status != Status.IN_REVIEW:
+            return back(target, iid, err="issue is not in review")
+        try:
+            sha = merge_issue(request.app.state.fx, target, iid, f.get("sha", ""), human(session["user"]))
+        except MergeError as e:
+            return _review_err(target, iid, str(e))
     fx = request.app.state.fx
     note = f"Merged; main is now {sha[:8]}"
     if fx.cfg.targets[target].is_factory and not fx.cfg.deploy.enabled:
@@ -277,20 +347,28 @@ def _q(s: str) -> str:
     return quote(s)
 
 
+def _review_decision(request, session, target: str, iid: str, to: Status, reason: str, kind: str):
+    issue = get_issue(request, target, iid)
+    if not reason.strip():
+        return _review_err(target, iid, "A reason is required")
+    with request.app.state.claims.take((target, iid)) as free:  # not while this issue is being merged
+        if not free:
+            return _review_err(target, iid, "This issue is being merged. Try again when the merge has finished.")
+        if issue.status != Status.IN_REVIEW:
+            return back(target, iid, err="issue is not in review")
+        return _human_transition(request, session, issue, to, reason, reason, kind)
+
+
 @router.post("/issues/{target}/{iid}/request-changes")
-async def request_changes(request: Request, target: str, iid: str, session=Depends(require_perm("review.merge"))):
-    f = await form(request, session)
-    if not f.get("reason", "").strip():
-        return RedirectResponse(f"/issues/{target}/{iid}/review?err=A+reason+is+required", status_code=303)
-    return _human_transition(request, session, target, iid, Status.CHANGES_REQUESTED, f["reason"], "feedback")
+def request_changes(request: Request, target: str, iid: str, session=Depends(require_perm("review.merge")),
+                    f: dict = Depends(form)):
+    return _review_decision(request, session, target, iid, Status.CHANGES_REQUESTED, f.get("reason", ""), "feedback")
 
 
 @router.post("/issues/{target}/{iid}/reject-review")
-async def reject_review(request: Request, target: str, iid: str, session=Depends(require_perm("review.merge"))):
-    f = await form(request, session)
-    if not f.get("reason", "").strip():
-        return RedirectResponse(f"/issues/{target}/{iid}/review?err=A+reason+is+required", status_code=303)
-    return _human_transition(request, session, target, iid, Status.REJECTED, f["reason"], "decision")
+def reject_review(request: Request, target: str, iid: str, session=Depends(require_perm("review.merge")),
+                  f: dict = Depends(form)):
+    return _review_decision(request, session, target, iid, Status.REJECTED, f.get("reason", ""), "decision")
 
 
 # ---------------------------------------------------------------- runs

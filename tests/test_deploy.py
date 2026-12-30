@@ -361,10 +361,17 @@ def test_banner_only_for_signed_in_users(client):
     assert "/deploy/status" in js and "Restart requested" in js
 
 
+def issue_in_review(store):
+    from factory.core.models import Status
+    store.create(title="T", body="b", actor="human:admin", status=Status.ACCEPTED)
+    store.transition("0001", Status.IN_PROGRESS, actor="orchestrator")
+    store.transition("0001", Status.IN_REVIEW, actor="orchestrator")
+
+
 def merge_as_factory(client, monkeypatch):
     login(client)
     client.fx.cfg.targets["project"].is_factory = True
-    client.fx.stores["project"].create(title="T", body="b", actor="human:admin")
+    issue_in_review(client.fx.stores["project"])
     monkeypatch.setattr(views, "merge_issue", lambda *a, **k: "a" * 40)
     csrf = token(client.get("/").text)
     return client.post("/issues/project/0001/merge", data={"csrf": csrf, "sha": "x"})
@@ -406,7 +413,7 @@ def test_factory_merge_with_deploys_off(client, monkeypatch):
 
 def test_project_merge_does_not_mention_deploys(client, monkeypatch):
     login(client)
-    client.fx.stores["project"].create(title="T", body="b", actor="human:admin")
+    issue_in_review(client.fx.stores["project"])
     monkeypatch.setattr(views, "merge_issue", lambda *a, **k: "a" * 40)
     r = client.post("/issues/project/0001/merge", data={"csrf": token(client.get("/").text), "sha": "x"})
     assert "msg=Merged" in r.headers["location"] and "redeploy" not in r.headers["location"]

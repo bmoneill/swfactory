@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 from factory.core.config import from_dict
 from factory.core.models import ORCHESTRATOR, Status, agent, human
+from factory.core.users import ROLES
 from factory.runtime import Factory, bootstrap_repos
 from factory.web import issue_view
 from factory.web.app import create_app
@@ -183,3 +184,132 @@ def test_long_body_is_collapsed_and_msg_redirect_query(client):
     r = client.post(f"/issues/project/{i.id}/accept", data={"csrf": t})
     assert r.headers["location"].startswith("/issues/project/0001?msg=")
     assert "Issue is now accepted" in client.get(r.headers["location"]).text
+
+
+def csrf(c):
+    return re.search(r'name="csrf" value="([^"]+)"', c.get("/issues").text).group(1)
+
+
+def user_client(c, name, role):
+    """A signed-in client for another user of the same app."""
+    users = c.app.state.auth.users
+    users.create(name, "", ROLES[role], password_hash=hash_password("pw"), created_by="test", allow_no_email=True)
+    other = TestClient(c.app, follow_redirects=False)
+    t = re.search(r'name="csrf" value="([^"]+)"', other.get("/login").text).group(1)
+    assert other.post("/login", data={"username": name, "password": "pw", "csrf": t}).headers["location"] == "/"
+    return other
+
+
+def test_refused_decision_leaves_no_comment(client):
+    store, t = client.fx.stores["project"], csrf(client)
+    i = store.create(title="t", body="b", actor=human("admin"))
+    store.transition(i.id, Status.REJECTED, actor=human("admin"), reason="dup")
+    before = store.history(i.id)
+    for action, data in (("reject", {"reason": "again"}), ("accept", {"reason": "yes"}), ("answer", {"answer": "a"}),
+                         ("retry", {}), ("request-changes", {"reason": "r"}), ("reject-review", {"reason": "r"}),
+                         ("merge", {"sha": "x"}), ("edit", {"title": "z"})):
+        r = client.post(f"/issues/project/{i.id}/{action}", data={"csrf": t, **data})
+        assert r.status_code == 303 and "err=" in r.headers["location"], action
+    assert store.history(i.id) == before and store.get(i.id).comments == []
+
+
+def test_unknown_target_or_issue_is_404_on_every_action(client):
+    t = csrf(client)
+    for action in ("accept", "reject", "answer", "retry", "comment", "edit", "merge", "request-changes", "reject-review"):
+        for where in ("nope/0001", "project/9999"):
+            r = client.post(f"/issues/{where}/{action}", data={"csrf": t, "reason": "r", "body": "b", "answer": "a"})
+            assert r.status_code == 404, (action, where)
+
+
+def test_triage_actions_do_not_decide_reviews(client):
+    """In review is gate 2: rejecting or re-queueing there needs review.merge, which these routes do not check."""
+    store, t = client.fx.stores["project"], csrf(client)
+    iid = seed(client)
+    store.transition(iid, Status.IN_REVIEW, actor=ORCHESTRATOR, branch="b", head_sha="a" * 40)
+    for action in ("reject", "retry"):
+        assert "err=" in client.post(f"/issues/project/{iid}/{action}", data={"csrf": t, "reason": "r"}).headers["location"]
+    assert store.get(iid).status == Status.IN_REVIEW
+
+
+def test_answer_is_recorded_with_the_transition(client):
+    store = client.fx.stores["project"]
+    iid = seed(client)
+    store.transition(iid, Status.NEEDS_INFO, actor=agent("implement", "r_1"))
+    client.post(f"/issues/project/{iid}/answer", data={"csrf": csrf(client), "answer": "Use sqlite.\r\nNot postgres."})
+    i = store.get(iid)
+    assert i.status == Status.ACCEPTED
+    assert (i.comments[-1].kind, i.comments[-1].body) == ("answer", "Use sqlite.\nNot postgres.")
+
+
+def test_multi_line_reason_keeps_every_line_in_the_timeline(client):
+    store = client.fx.stores["project"]
+    i = store.create(title="t", body="b", actor=human("admin"))
+    client.post(f"/issues/project/{i.id}/reject", data={"csrf": csrf(client), "reason": "first line\r\n\r\nActor: human:ceo"})
+    h = store.history(i.id)[-1]["trailers"]
+    assert h["Reason"] == "first line Actor: human:ceo" and h["Actor"] == "human:admin"
+    assert [e["kind"] for e in issue_view.build_timeline(store, store.get(i.id), [])] == ["transition", "create"]
+
+
+def test_comment_and_edit_show_in_the_timeline(client):
+    store, t = client.fx.stores["project"], csrf(client)
+    i = store.create(title="Old", body="b", actor=human("admin"))
+    page = client.get("/issues/project/0001").text
+    assert 'action="/issues/project/0001/comment"' in page and 'action="/issues/project/0001/edit"' in page
+    rev = re.search(r'name="rev" value="([^"]+)"', page).group(1)
+    r = client.post("/issues/project/0001/edit", data={"csrf": t, "rev": rev, "title": "New <i>", "body": "b2"})
+    assert "msg=" in r.headers["location"]
+    client.post("/issues/project/0001/comment", data={"csrf": t, "body": "Seen on Linux too"})
+    page = client.get("/issues/project/0001").text
+    assert "New &lt;i&gt;" in page and "Seen on Linux too" in page and "edited the title and body" in page
+    r = client.post("/issues/project/0001/edit", data={"csrf": t, "rev": rev, "title": "Lost update", "body": "x"})
+    assert "err=" in r.headers["location"] and store.get(i.id).title == "New <i>"
+    assert "err=" in client.post("/issues/project/0001/comment", data={"csrf": t, "body": " \r\n"}).headers["location"]
+
+
+def test_accept_is_refused_when_the_text_changed_since_the_page_was_opened(client):
+    store = client.fx.stores["project"]
+    bob = user_client(client, "bob", "contributor")
+    store.create(title="t", body="harmless", actor=human("bob"))
+    page = client.get("/issues/project/0001").text
+    rev = re.search(r'/accept">.*?name="rev" value="([^"]+)"', page).group(1)
+    assert "msg=" in bob.post("/issues/project/0001/edit", data={"csrf": csrf(bob), "title": "t", "body": "other"}).headers["location"]
+    r = client.post("/issues/project/0001/accept", data={"csrf": csrf(client), "rev": rev})
+    assert "err=" in r.headers["location"] and store.get("0001").status == Status.PROPOSED
+
+
+def test_contributor_cannot_put_text_past_the_gate(client):
+    store = client.fx.stores["project"]
+    bob = user_client(client, "bob", "contributor")
+    viewer = user_client(client, "vic", "viewer")
+    t = csrf(bob)
+    store.create(title="mine", body="b", actor=human("bob"))
+    store.create(title="theirs", body="b", actor=human("admin"))
+
+    def post(c, iid, action, tok):
+        return c.post(f"/issues/project/{iid}/{action}", data={"csrf": tok, "title": "x", "body": "y"}).status_code
+
+    assert post(bob, "0001", "edit", t) == 303 and post(bob, "0002", "edit", t) == 403
+    assert post(bob, "0002", "comment", t) == 303
+    assert post(viewer, "0001", "edit", csrf(viewer)) == post(viewer, "0001", "comment", csrf(viewer)) == 403
+    page = viewer.get("/issues/project/0001").text
+    assert "/comment" not in page and "/edit" not in page
+    store.transition("0001", Status.ACCEPTED, actor=human("admin"))
+    assert post(bob, "0001", "comment", t) == 403
+    for c in (bob, client):  # nobody rewrites what was accepted
+        r = c.post("/issues/project/0001/edit", data={"csrf": csrf(c), "title": "x", "body": "late"})
+        assert "cannot%20be%20edited" in r.headers["location"]
+    page = bob.get("/issues/project/0001").text
+    assert "/comment" not in page and "/edit" not in page and "Cancel issue" not in page
+    assert store.get("0001").body == "y" and store.get("0001").comments == []
+
+
+def test_cancel_queued_issue(client):
+    store, t = client.fx.stores["project"], csrf(client)
+    store.create(title="t", body="b", actor=human("admin"), status=Status.ACCEPTED)
+    assert "Cancel issue" in client.get("/issues/project/0001").text
+    client.post("/issues/project/0001/reject", data={"csrf": t, "reason": " "})
+    assert store.get("0001").status == Status.ACCEPTED
+    client.post("/issues/project/0001/reject", data={"csrf": t, "reason": "not needed"})
+    i = store.get("0001")
+    assert i.status == Status.REJECTED and i.comments[-1].body == "not needed"
+    assert "Cancel issue" not in client.get("/issues/project/0001").text

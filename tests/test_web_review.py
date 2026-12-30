@@ -1,17 +1,22 @@
 """The review page, rendered for a real in_review issue (FakeLLM pipeline, real branch, real diff)."""
+import inspect
 import re
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
 
 from factory.core.config import from_dict
 from factory.core.models import Status, human
+from factory.orchestrator.merge import merge_issue
 from factory.orchestrator.scheduler import Scheduler
 from factory.runtime import Factory, bootstrap_repos
 from factory.smoke import _register_scripts, _seed
 from factory.web.app import create_app
 from factory.web.auth import hash_password
+from factory.web.routes import views
 
 URL = "/issues/project/0001/review"
 
@@ -90,6 +95,54 @@ def test_reasons_required_and_error_flash(env):
     r = env.post("/issues/project/0001/reject-review", data={"csrf": token(html), "reason": ""})
     assert "err=" in r.headers["location"]
     assert env.fx.stores["project"].get("0001").status == Status.IN_REVIEW
+
+
+def test_merge_runs_off_the_event_loop_and_only_once(env, monkeypatch):
+    """While a merge runs the server still answers, a second approval is refused, and nobody can reject the issue."""
+    html = env.get(URL).text
+    data = {"csrf": token(html), "sha": re.search(r'name="sha" value="([0-9a-f]{40})"', html).group(1), "reason": "r"}
+    started, finish, calls = threading.Event(), threading.Event(), []
+
+    def slow_merge(*a):
+        calls.append(a)
+        started.set()
+        finish.wait(30)  # only a blocked server waits this long
+        return merge_issue(*a)
+
+    monkeypatch.setattr(views, "merge_issue", slow_merge)
+    with env, ThreadPoolExecutor(1) as ex:  # `with env` keeps every request on one event loop, as in a real server
+        try:
+            merge = ex.submit(env.post, "/issues/project/0001/merge", data=data)
+            assert started.wait(30)
+            assert env.get("/healthz").status_code == 200
+            again = env.post("/issues/project/0001/merge", data=data)
+            assert again.status_code == 303 and "already%20running" in again.headers["location"]
+            for action in ("reject-review", "request-changes"):
+                r = env.post(f"/issues/project/0001/{action}", data=data)
+                assert "being%20merged" in r.headers["location"]
+            assert not merge.done()
+        finally:
+            finish.set()
+        assert "msg=Merged" in merge.result().headers["location"]
+        assert "not%20in%20review" in env.post("/issues/project/0001/merge", data=data).headers["location"]
+    store = env.fx.stores["project"]
+    assert len(calls) == 1 and store.get("0001").status == Status.MERGED
+    assert "merge_failure" not in [c.kind for c in store.get("0001").comments]
+
+
+def test_failed_merge_can_be_retried(env, monkeypatch):
+    html = env.get(URL).text
+    r = env.post("/issues/project/0001/merge", data={"csrf": token(html), "sha": "0" * 40})
+    assert "err=" in r.headers["location"]
+    sha = re.search(r'name="sha" value="([0-9a-f]{40})"', html).group(1)
+    env.post("/issues/project/0001/merge", data={"csrf": token(html), "sha": sha})
+    assert env.fx.stores["project"].get("0001").status == Status.MERGED
+
+
+def test_routes_that_touch_git_do_not_block_the_event_loop():
+    for name in ("new_issue", "accept", "reject", "answer", "retry", "comment", "edit", "approve", "request_changes",
+                 "reject_review", "review_page", "issue_detail"):
+        assert not inspect.iscoroutinefunction(getattr(views, name)), name
 
 
 def test_stale_head_disables_merge_and_warns(env, monkeypatch):
