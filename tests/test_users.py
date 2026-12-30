@@ -9,7 +9,7 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from factory.core.config import from_dict
-from factory.core.users import UserError, UserStore, normalize_email, normalize_username
+from factory.core.users import PERMS, ROLES, UserError, UserStore, normalize_email, normalize_username
 from factory.core.db import Db
 from factory.core.models import Status
 from factory.web import mail
@@ -439,6 +439,26 @@ def test_permission_changes_apply_immediately(client):
     assert bob.post("/controls/pause", data={"csrf": csrf, "paused": "1"}).status_code == 303
     client.post("/users/bob/access", data={"csrf": acsrf, "role": "viewer"})
     assert bob.post("/controls/pause", data={"csrf": csrf, "paused": "0"}).status_code == 403
+
+
+def test_stored_permissions_that_no_longer_exist_are_ignored(client):
+    login(client)
+    users = client.app.state.auth.users
+    stored = {"admin": [*PERMS, "rollback"], "op": [*ROLES["operator"], "rollback"],
+              "cust": ["deploy.restart", "rollback"]}
+    for name in ("op", "cust"):
+        users.create(name, f"{name}@example.com", [], password_hash="x", created_by="t")
+    with client.fx.db._c() as c:                         # rows as written when "rollback" was a permission
+        for name, perms in stored.items():
+            c.execute("UPDATE users SET perms=? WHERE username=?", (json.dumps(perms), name))
+    assert [(u.username, u.role) for u in users.list()] == [("admin", "admin"), ("cust", "custom"), ("op", "operator")]
+    assert users.by_name("cust").perms == {"deploy.restart"} and users.by_name("admin").perms == set(PERMS)
+    page = client.get("/users/cust").text
+    assert "Restart the factory" in page and "rollback" not in page
+    r = client.post("/users/cust/access", data={"csrf": token(page), "role": "custom", "perm_deploy.restart": "1",
+                                                "perm_rollback": "1"})   # a form opened before the upgrade
+    assert "msg=" in r.headers["location"] and users.by_name("cust").perms == {"deploy.restart"}
+    assert client.get("/account").status_code == 200
 
 
 def test_disabling_a_user_ends_their_session(client):
