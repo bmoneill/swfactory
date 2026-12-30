@@ -7,9 +7,11 @@ import logging
 import os
 import signal
 import sys
+from contextlib import contextmanager
 
 from .core.config import load_config
 from .core.models import Status, human
+from .core.statemachine import TransitionError
 from .vcs.git import GitError
 
 SHUTDOWN_DRAIN = 10.0  # seconds; the supervisor kills a server that has not stopped after 30
@@ -57,6 +59,15 @@ def _issue(store, issue_id: str):
     return store.get(issue_id)
 
 
+@contextmanager
+def _store_write():
+    """The store checks again under its lock and may refuse a write, for example when the status has changed since."""
+    try:
+        yield
+    except (ValueError, TransitionError) as e:
+        raise CliError(str(e)) from e
+
+
 def cmd_issue(args) -> int:
     fx = _fx(args)
     try:
@@ -78,7 +89,8 @@ def _issue_action(args, fx) -> int:
         raise CliError("--title must not be empty", 2)
     if args.action == "create":
         # the CLI can only ever create `proposed` issues; accepting happens in the authenticated web UI
-        i = store.create(title=args.title, body=args.body or "", actor=actor)
+        with _store_write():
+            i = store.create(title=args.title, body=args.body or "", actor=actor)
         print(f"{args.target}/{i.id} created (proposed)")
     elif args.action == "show":
         i = _issue(store, args.id)
@@ -88,7 +100,9 @@ def _issue_action(args, fx) -> int:
     elif args.action == "comment":
         if not args.body.strip():
             raise CliError("--body must not be empty", 2)
-        c = store.comment(_issue(store, args.id).id, author=actor, body=args.body)
+        i = _issue(store, args.id)
+        with _store_write():
+            c = store.comment(i.id, author=actor, body=args.body)
         print(f"{args.target}/{args.id} comment {c.n} added")
     elif args.action == "edit":
         if args.title is None and args.body is None:
@@ -102,7 +116,8 @@ def _issue_action(args, fx) -> int:
         if (title, body) == (i.title, i.body):
             print(f"{args.target}/{i.id} unchanged")
             return 0
-        store.edit(i.id, actor=actor, title=title, body=body)
+        with _store_write():
+            store.edit(i.id, actor=actor, title=title, body=body)
         print(f"{args.target}/{i.id} edited")
     return 0
 

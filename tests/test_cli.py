@@ -171,6 +171,21 @@ def test_accepted_text_cannot_be_edited(run, tmp_path, capsys):
     assert "is accepted" in capsys.readouterr().err and store.get("0001").body == "agreed"
 
 
+@pytest.mark.parametrize("write,args", [("create", ("--title", "t")), ("comment", ("--id", "0001", "--body", "b")),
+                                        ("edit", ("--id", "0001", "--title", "New"))])
+def test_a_write_the_store_refuses_is_one_line(run, capsys, monkeypatch, write, args):
+    from factory.core.statemachine import TransitionError
+    from factory.issues.store import IssueStore
+    run("issue", "create", "--target", "project", "--title", "Old")
+    capsys.readouterr()
+    for error in (ValueError("the title cannot change"), TransitionError("the issue has changed")):
+        def refuse(self, *a, error=error, **kw):
+            raise error
+        monkeypatch.setattr(IssueStore, write, refuse)
+        assert run("issue", write, "--target", "project", *args) == 1
+        assert capsys.readouterr().err == f"error: {error}\n"
+
+
 def test_hooks_run_before_the_command_returns(tmp_path, monkeypatch):
     out = tmp_path / "out.jsonl"
     path = write_config(tmp_path, hook_toml(tmp_path, f"sleep 0.5; cat >> {out}; echo >> {out}"))
