@@ -201,7 +201,7 @@ Behaviors:
 - **Asking for clarification.** If the issue is too vague to act on safely, the agent calls `ask_question(text)`: it posts a comment and the issue moves to `needs_info`, the run ends without spending more budget, and the question shows in the UI as awaiting a human. When a human answers, the issue returns to `accepted` and is re-queued with the answer in context. Triage also flags missing information *before* a human accepts, to catch vague issues earlier.
 - **Transparency.** The exact assembled context (layer sizes, files included, truncations) is recorded in the run log. A bad outcome can then be classified as a context failure or a model failure, and Retro can see which layers matter.
 - **Learning.** `give_feedback(category="missing_context")` from any agent flows to Retro (§4.2.1), which can turn it into edits to `AGENTS.md`, `docs/`, or the context builder itself.
-- **Config**: per-target `[context]` section: `knowledge_files`, `max_tokens`, `include_similar_issues`, `code_map = "tree-sitter" | "ast" | "none"`.
+- **Config**: per-target `[context]` section: `knowledge_files`, `max_tokens`, `include_similar_issues`, `code_map = "ast" | "none"`.
 - **Tests**: unit tests for budget truncation order and determinism; the smoke test checks the context for a known fixture issue includes the expected layers.
 
 #### 4.2.1 Agent → Retro feedback channel
@@ -241,7 +241,7 @@ The one outbound integration seam. `IssueStore` calls an `on_event` callback aft
 - **Subscriptions:** event types, `attention` (the issue entered `proposed`, `needs_info`, `in_review` or `blocked`, or a cap was hit), or `to:<status>`.
 - **Payload:** `event, target, issue, title, from, to, actor, reason, run, head_sha, kind, attention, time, url`. Never the issue body or comments. `url` needs `server.public_url`.
 - **Trust:** hooks come only from human-owned config, run on the host with a minimal environment plus the hook's own `env`, and are outbound only: they cannot change issue state. Payload text is untrusted data and only ever travels on stdin.
-- **Failure:** best effort, at most once. A slow hook is killed (whole process group) at `timeout_seconds`; failures are logged to `hook_deliveries` (last 500, shown on Controls) and never block the store or the orchestrator.
+- **Failure:** best effort, at most once. A slow hook is killed (whole process group) at `timeout_seconds`; failures are logged to `hook_deliveries` (last 500, shown on Controls) and never block the store or the orchestrator. CLI commands and a stopping server wait for queued deliveries, for a limited time.
 
 ### 4.5 Web UI (`factory/web`)
 

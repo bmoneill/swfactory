@@ -102,6 +102,16 @@ def test_slow_hook_does_not_block_emit(tmp_path):
     assert time.monotonic() - t < 0.5
 
 
+def test_drain_gives_up_after_its_timeout(tmp_path):
+    import time
+    bus = EventBus([hook(script(tmp_path, "sleep 5"), timeout_seconds=1)])
+    assert bus.drain(0.1) is True          # nothing queued
+    bus.emit({"event": "issue.transition", "to": "blocked", "issue": "1"})
+    t = time.monotonic()
+    assert bus.drain(0.1) is False and time.monotonic() - t < 0.9
+    assert bus.drain(10) is True
+
+
 def test_command_is_argv_not_shell(tmp_path, out):
     bus = EventBus([HookConfig(name="h", on=["attention"], command=["echo", "a;touch " + str(out)])])
     bus.deliver(bus.hooks[0], {"event": "test"})

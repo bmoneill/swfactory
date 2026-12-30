@@ -1,10 +1,12 @@
 """Factory: wires config, db, budget, issue stores, code repos, LLM and sandbox factories."""
 from __future__ import annotations
 
+import json
+import shlex
 import subprocess
 from pathlib import Path
 
-from .core.config import Config
+from .core.config import Config, is_local_repo
 from .core.db import Db
 from .core.events import EventBus
 from .core.files import private_dir
@@ -14,7 +16,7 @@ from .llm.pricing import Price
 from .llm.registry import get_client
 from .orchestrator.budget import Budget
 from .sandbox.docker import make_sandbox
-from .vcs.git import init_bare
+from .vcs.git import GitError, git, init_bare
 from .vcs.worktree import CodeRepo
 
 
@@ -34,8 +36,59 @@ def bootstrap_repos(cfg: Config) -> None:
     """Create any missing local bare repos (remote hosts are the operator's business)."""
     for t in cfg.targets.values():
         for url in (t.code_repo, t.issues_repo):
-            if "://" not in url and ":" not in url.split("/")[0] and not Path(url).exists():
+            if is_local_repo(url) and not Path(url).exists():
                 init_bare(url)
+
+
+def check_remotes(cfg: Config) -> str:
+    """Describe the repos the first start cannot read, or "". Repos that are already cloned are not contacted: a git
+    host that is down for a while must not keep an existing install from starting."""
+    problems = []
+    for name, t in cfg.targets.items():
+        for key, url, kind in (("code_repo", t.code_repo, "code"), ("issues_repo", t.issues_repo, "issues")):
+            if url and not (cfg.data_dir / kind / name / ".git").exists():
+                try:
+                    git("ls-remote", "--heads", url)
+                except GitError as e:
+                    problems.append(f"  [targets.{name}] {key} = {url}\n    {' '.join(e.out.split())}")
+    if not problems:
+        return ""
+    return ("cannot read these repos. Check the URL, the network and your git credentials; remote repos must exist "
+            "already:\n" + "\n".join(problems))
+
+
+def unseeded_repos(fx: Factory) -> str:
+    """Describe the code repos that have no main branch, with the commands to create it, or "". No run can start
+    without one. The factory does not commit to it by itself: existing code could then no longer be pushed there."""
+    problems = []
+    for name, repo in fx.repos.items():
+        if repo.remote_head(repo.main):
+            continue
+        try:  # the clone is behind until the first run fetches
+            refs = git("ls-remote", "--heads", repo.remote)
+        except GitError as e:
+            problems.append(f"[targets.{name}] {repo.remote}: cannot read it: {' '.join(e.out.split())}")
+            continue
+        heads = [line.split("refs/heads/", 1)[1] for line in refs.splitlines()]
+        if repo.main in heads:
+            continue
+        url, seed = shlex.quote(repo.remote), shlex.quote(f"{name}-seed")
+        dest = shlex.quote(f"HEAD:refs/heads/{repo.main}")
+        lines = [f"[targets.{name}] {repo.remote}: " + (f"has no branch {repo.main!r}" if heads else "is empty"),
+                 "  push existing code, from a checkout of it:",
+                 f"    git push {url} {dest}"]
+        if heads:
+            lines += ["  or name the branch to use in the config, for example:",
+                      f"    main_branch = {json.dumps(heads[0])}"]
+        else:
+            lines += ["  or start with an empty commit:",
+                      f"    git init {seed} && git -C {seed} commit --allow-empty -m \"Initial commit\" && "
+                      f"git -C {seed} push {url} {dest}"]
+        problems.append("\n".join(lines))
+    if not problems:
+        return ""
+    return ("these code repos have no main branch, so no agent could work on them. Create it, or remove the target "
+            "from the config, then start again.\n\n" + "\n\n".join(problems))
 
 
 class Factory:

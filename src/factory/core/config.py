@@ -1,12 +1,14 @@
 """Configuration loading (factory.toml)."""
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
+from typing import get_type_hints
 
 from .events import HookConfig, validate_hook
 
@@ -14,6 +16,8 @@ ROLES = ("triage", "implement", "review", "retro")
 # Room for thinking plus a large file in one write_file call. Every model the built-in adapters price accepts it (the
 # lowest output limit is 16,384), and the budget reserves it in full before each call, so more would strand more budget.
 DEFAULT_MAX_OUTPUT_TOKENS = 16_000
+CODE_MAPS = ("ast", "none")  # what agents/context.py implements
+SANDBOX_KINDS = ("docker", "local")
 
 
 @dataclass
@@ -21,7 +25,7 @@ class ContextConfig:
     knowledge_files: list[str] = field(default_factory=lambda: ["AGENTS.md"])
     max_tokens: int = 12000
     include_similar_issues: bool = True
-    code_map: str = "ast"  # "ast" | "none"
+    code_map: str = "ast"  # one of CODE_MAPS
 
 
 @dataclass
@@ -235,18 +239,83 @@ class Config:
         return self.max_output_tokens.get(role, DEFAULT_MAX_OUTPUT_TOKENS)
 
 
+def is_local_repo(url: str) -> bool:
+    """A path on this machine, as opposed to a URL (scheme://...) or an scp-like host:path."""
+    return "://" not in url and ":" not in url.split("/")[0]
+
+
+def repo_location(url: str, base_dir: Path) -> str:
+    """Local repo paths are relative to the config file, like data_dir, not to wherever the command was started."""
+    if not url or not is_local_repo(url):
+        return url
+    return os.path.join(base_dir, os.path.expanduser(url))
+
+
+def _table(name: str, value) -> dict:
+    if not isinstance(value, dict):
+        raise ValueError(f"{name}: must be a table, got {value!r}")
+    return value
+
+
 def _build(cls, data: dict):
     known = {f.name for f in fields(cls)}
-    unknown = set(data) - known
+    unknown = set(_table(cls.__name__, data)) - known
     if unknown:
         raise ValueError(f"unknown config keys for {cls.__name__}: {sorted(unknown)}")
     return cls(**data)
 
 
+_TYPES = {str: "a string", bool: "true or false", int: "a whole number", float: "a number"}
+
+
+def _typed(where: str, obj):
+    """Check a section's values against its dataclass, so that a wrong type fails at load and not in the middle of
+    a run. Only plain types and lists of strings are checked here."""
+    for name, kind in get_type_hints(type(obj)).items():
+        v = getattr(obj, name)
+        if kind == list[str]:
+            if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+                raise ValueError(f"{where}.{name}: must be a list of strings, got {v!r}")
+        elif kind in _TYPES:
+            ok = isinstance(v, (int, float) if kind is float else kind)
+            if not ok or (isinstance(v, bool) and kind is not bool):  # a bool is an int to Python
+                raise ValueError(f"{where}.{name}: must be {_TYPES[kind]}, got {v!r}")
+    return obj
+
+
+def _one_of(name: str, value, allowed: tuple[str, ...]) -> None:
+    if value not in allowed:
+        raise ValueError(f"{name}: must be {' or '.join(map(json.dumps, allowed))}, got {value!r}")
+
+
+def _sandbox(where: str, data: dict) -> SandboxConfig:
+    sb = _build(SandboxConfig, data)
+    sb.env = sandbox_env(sb.env)
+    _typed(where, sb)
+    _one_of(f"{where}.kind", sb.kind, SANDBOX_KINDS)
+    return sb
+
+
+def _models(raw: dict) -> dict[str, str]:
+    unknown = set(raw) - set(ROLES)
+    if unknown:
+        raise ValueError(f"unknown roles in models: {sorted(unknown)}; use {sorted(ROLES)}")
+    for role, spec in raw.items():
+        if not isinstance(spec, str) or (spec and not all(spec.partition(":"))):  # "" means the default model
+            raise ValueError(f"models.{role}: must look like \"provider:model\", got {spec!r}")
+    return dict(raw)
+
+
 def from_dict(raw: dict, base_dir: Path | None = None) -> Config:
     raw = dict(raw)
+    sections = {f.name for f in fields(Config)} - {"base_dir"}
+    unknown = set(raw) - sections
+    if unknown:
+        raise ValueError(f"unknown config sections: {sorted(unknown)}; use {sorted(sections)}")
     cfg = Config(base_dir=base_dir or Path.cwd())
-    cfg.server = _build(ServerConfig, raw.get("server", {}))
+    cfg.server = _typed("server", _build(ServerConfig, raw.get("server", {})))
+    if not 0 <= cfg.server.port <= 65535:
+        raise ValueError(f"server.port: must be between 0 and 65535, got {cfg.server.port}")
     cfg.server.title = display_name("server.title", cfg.server.title, default=ServerConfig.title)
     cfg.server.project_name = display_name("server.project_name", cfg.server.project_name)
     cfg.auth = _build(AuthConfig, raw.get("auth", {}))
@@ -256,14 +325,14 @@ def from_dict(raw: dict, base_dir: Path | None = None) -> Config:
         v = getattr(cfg.auth, name)
         if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= 100_000:
             raise ValueError(f"auth.{name}: must be a whole number >= {lo}, got {v!r}")
-    cfg.email = _build(EmailConfig, raw.get("email", {}))
+    cfg.email = _typed("email", _build(EmailConfig, raw.get("email", {})))
     if cfg.email.kind not in ("none", "smtp", "outbox"):
         raise ValueError(f"email.kind: must be \"smtp\", \"outbox\" or \"none\", got {cfg.email.kind!r}")
     if cfg.email.kind == "smtp" and not (cfg.email.host and cfg.email.from_addr):
         raise ValueError("email: kind \"smtp\" needs host and from_addr")
     if cfg.auth.two_factor == "auto":
         cfg.auth.two_factor = "off" if cfg.email.kind == "none" else "email"
-    cfg.models = dict(raw.get("models", {}))
+    cfg.models = _models(_table("models", raw.get("models", {})))
     for role, v in raw.get("max_output_tokens", {}).items():
         if role not in ROLES:
             raise ValueError(f"max_output_tokens: unknown role {role!r} (expected one of {', '.join(ROLES)})")
@@ -273,24 +342,29 @@ def from_dict(raw: dict, base_dir: Path | None = None) -> Config:
     cfg.budget = _build(BudgetConfig, raw.get("budget", {}))
     for f in fields(BudgetConfig):
         setattr(cfg.budget, f.name, budget_value(f"budget.{f.name}", getattr(cfg.budget, f.name), type(f.default)))
-    cfg.prices = {spec: price_value(spec, v) for spec, v in raw.get("prices", {}).items()}
-    cfg.orchestrator = _build(OrchestratorConfig, raw.get("orchestrator", {}))
-    cfg.sandbox = _build(SandboxConfig, raw.get("sandbox", {}))
-    cfg.sandbox.env = sandbox_env(cfg.sandbox.env)
-    cfg.deploy = _build(DeployConfig, raw.get("deploy", {}))
+    cfg.prices = {spec: price_value(spec, v) for spec, v in _table("prices", raw.get("prices", {})).items()}
+    cfg.orchestrator = _typed("orchestrator", _build(OrchestratorConfig, raw.get("orchestrator", {})))
+    if cfg.orchestrator.workers < 1:
+        raise ValueError(f"orchestrator.workers: must be at least 1, got {cfg.orchestrator.workers}")
+    cfg.sandbox = _sandbox("sandbox", raw.get("sandbox", {}))
+    cfg.deploy = _typed("deploy", _build(DeployConfig, raw.get("deploy", {})))
     keep = cfg.deploy.keep_releases
     if not isinstance(keep, int) or isinstance(keep, bool) or keep < 0:
         raise ValueError(f"deploy.keep_releases: must be a whole number >= 0, got {keep!r}")
-    for name, t in raw.get("targets", {}).items():
-        t = dict(t)
-        ctx = _build(ContextConfig, t.pop("context", {}))
-        overrides = dict(t.pop("sandbox", {}))
+    for name, t in _table("targets", raw.get("targets", {})).items():
+        t = dict(_table(f"targets.{name}", t))
+        ctx = _typed(f"targets.{name}.context", _build(ContextConfig, t.pop("context", {})))
+        _one_of(f"targets.{name}.context.code_map", ctx.code_map, CODE_MAPS)
+        overrides = dict(_table(f"targets.{name}.sandbox", t.pop("sandbox", {})))
         if "env" in overrides:  # a target's env is added to the global one, not a replacement for it
             overrides["env"] = {**cfg.sandbox.env, **sandbox_env(overrides["env"])}
-        sandbox = _build(SandboxConfig, {**vars(cfg.sandbox), **overrides})
+        sandbox = _sandbox(f"targets.{name}.sandbox", {**vars(cfg.sandbox), **overrides})
         t.setdefault("is_factory", name == "factory")
         t.setdefault("concurrency", 1 if t["is_factory"] else 2)
-        tc = _build(TargetConfig, {**t, "name": name})
+        tc = _typed(f"targets.{name}", _build(TargetConfig, {**t, "name": name}))
+        if not tc.code_repo:
+            raise ValueError(f"targets.{name}.code_repo: required")
+        tc.code_repo, tc.issues_repo = (repo_location(u, cfg.base_dir) for u in (tc.code_repo, tc.issues_repo))
         tc.context = ctx
         tc.sandbox = sandbox
         for g in tc.artifacts:  # patterns are matched inside the worktree: no escaping it
@@ -299,6 +373,8 @@ def from_dict(raw: dict, base_dir: Path | None = None) -> Config:
                                  f"workspace: {g!r}")
         cfg.targets[name] = tc
     names = set()
+    if not isinstance(raw.get("hooks", []), list):
+        raise ValueError("hooks: must be an array of tables; write each hook as [[hooks]]")
     for i, h in enumerate(raw.get("hooks", [])):
         hook = validate_hook(_build(HookConfig, h), i)
         if hook.name in names:
