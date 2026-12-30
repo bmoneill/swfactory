@@ -12,6 +12,7 @@ from fastapi.templating import Jinja2Templates
 from ..core.users import UserStore
 from . import present
 from .auth import Auth, NotAuthenticated, PasswordChangeRequired
+from .claims import Claims
 from .mail import make_mailer
 from .routes import accounts, views
 
@@ -30,6 +31,7 @@ def create_app(fx, scheduler=None, secure_cookies: bool = False) -> FastAPI:
     s = fx.cfg.server
     app = FastAPI(title=s.title, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.fx, app.state.scheduler = fx, scheduler
+    app.state.claims = Claims()
     secret = _secret(fx)
     users = UserStore(fx.db, secret)
     app.state.auth = Auth(secret, users, fx.cfg.auth, make_mailer(fx.cfg.email, fx.cfg.data_dir), title=s.title,
