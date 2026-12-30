@@ -128,11 +128,11 @@ Provider-neutral types and a tiny protocol. The **tool-use loop lives in the age
 
 ```python
 @dataclass
-class Message:  role: Literal["user","assistant","tool"]; content: list[Block]   # text | tool_call | tool_result
+class Message:  role: Literal["user","assistant","tool"]; content: list[Block]   # text | tool_call | tool_result | provider
 @dataclass
 class ToolSpec: name: str; description: str; json_schema: dict
 @dataclass
-class LLMResponse: message: Message; stop_reason: str; usage: Usage            # tokens in/out, cost est.
+class LLMResponse: message: Message; stop_reason: str; usage: Usage; detail: str   # tokens in/out, cost est.
 
 class LLMClient(Protocol):
     def complete(self, *, system: str, messages: list[Message],
@@ -141,14 +141,15 @@ class LLMClient(Protocol):
 ```
 
 - `registry.py` maps `"anthropic:<model>"`, `"openai:<model>"`, `"fake:<script>"` to constructors; providers register via entry points so third-party packages can add more.
-- Config chooses a model **per role** (`triage = "openai:..."`, `implement = "anthropic:..."`).
+- Config chooses a model **per role** (`triage = "openai:..."`, `implement = "anthropic:..."`). `[max_output_tokens]` sets the longest reply per role.
+- A `ProviderBlock` carries reply content that only its own provider understands, such as signed thinking. The loop sends it back unchanged and other adapters skip it.
 - `FakeLLM` replays scripted/recorded transcripts. It powers unit tests and `factory.smoke`, so the whole factory is testable offline.
 - An import-linter test fails the build if anything outside `llm/providers/` imports a provider SDK.
 - Retries/backoff, rate-limit handling and usage accounting live in a wrapper (`MeteredClient`) that feeds `budget.py`.
 
 ### 4.2 Agent loop and roles
 
-`agents/loop.py`: generic loop — call LLM → execute tool calls → append results → stop on `finish` tool, step limit, or budget exhaustion. Every step is persisted to the run log.
+`agents/loop.py`: generic loop — call LLM → execute tool calls → append results → stop on `finish` tool, step limit, or budget exhaustion. Tool calls in a reply that was cut off at the output limit are not run: the agent is told to take smaller steps, and the third cut-off reply in a row ends the run. A refusal or a full context window ends it at once. Every step is persisted to the run log.
 
 Tools (all executed inside the sandbox, rooted at the run's worktree): `read_file`, `list_dir`, `search`, `write_file`, `apply_patch`, `run_command`, `run_tests`, `create_issue` (→ `proposed` only), `ask_question` (→ `needs_info`, §4.2.3), `give_feedback` (see §4.2.1), `finish`. No tool can touch the issues state machine except `create_issue` and `ask_question`, and neither can reach `accepted` or `merged`.
 
