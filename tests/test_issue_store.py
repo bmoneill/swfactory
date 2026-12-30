@@ -44,6 +44,20 @@ def test_branch_and_sha_recorded(store):
     assert store.history("0001")[-1]["trailers"]["Head-SHA"] == "a" * 40
 
 
+def test_commits_do_not_use_the_operators_signing_key(tmp_path, monkeypatch):
+    from factory.issues.store import IssueStore
+    from factory.vcs.git import git, init_bare
+    cfg = tmp_path / "gitconfig"
+    cfg.write_text("[commit]\n\tgpgSign = true\n[tag]\n\tgpgSign = true\n[push]\n\tgpgSign = true\n"
+                   "[gpg]\n\tprogram = /nonexistent/gpg\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(cfg))
+    init_bare(tmp_path / "r.git")
+    s = IssueStore(tmp_path / "s", str(tmp_path / "r.git"), "p")
+    s.create(title="one", body="", actor="human:ben")
+    git("tag", "-f", "last-good", cwd=s.workdir)
+    assert git("log", "--format=%s", "main", cwd=tmp_path / "r.git").strip() == "issue(0001): create one"
+
+
 def test_commits_are_one_per_change(store):
     store.create(title="x", body="y", actor="human:ben")
     store.comment("0001", author="human:ben", body="hi")

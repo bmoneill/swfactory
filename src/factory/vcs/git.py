@@ -12,7 +12,9 @@ IDENTITY = {"GIT_AUTHOR_NAME": "Software Factory", "GIT_AUTHOR_EMAIL": "factory@
 # Settings that would let repository content run programs on the host are switched off for every
 # command. Command-line config outranks any repo config, including one planted by sandboxed code.
 HARDENING = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
-             "-c", "submodule.recurse=false", "-c", "diff.ignoreSubmodules=all")
+             "-c", "submodule.recurse=false", "-c", "diff.ignoreSubmodules=all",
+             # the factory commits as itself: the operator's own key must neither sign that nor be needed for it
+             "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", "-c", "push.gpgSign=false")
 
 # Variables that would redirect git to another repository; set only on purpose, never inherited.
 _REPO_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
