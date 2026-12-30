@@ -84,6 +84,7 @@ health_url = "http://127.0.0.1:8000/healthz"
 # test_cmd also runs in a fresh checkout when a branch is merged, without anything an agent installed, so the image
 # must contain what it needs. factory-sandbox has git and pytest; a project with dependencies needs its own image.
 
+# A local repo path may start with ~; a relative one is relative to this file.
 [targets.project]
 code_repo   = "/srv/repos/project.git"
 issues_repo = "/srv/repos/project-issues.git"
