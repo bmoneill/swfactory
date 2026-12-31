@@ -170,6 +170,7 @@ Used by `factory supervise` and `factory release`.
 | `serve_cmd` | string | `".venv/bin/python -m factory.cli serve"` | Command that starts the server. `--config` and the path of this file are added to it. No shell is used. |
 | `health_url` | string | `"http://127.0.0.1:8000/healthz"` | Address that must answer with status 200 after a restart. |
 | `health_timeout` | number | `60.0` | Seconds to wait for that answer before the previous release is restored. |
+| `build_timeout` | number | `1800.0` | Seconds `build_cmd` may run, and again `smoke_cmd`, before the deploy fails. |
 
 The default `build_cmd` creates `.venv` in the release and installs the factory
 into it, with the versions in `constraints.txt` if that file exists.

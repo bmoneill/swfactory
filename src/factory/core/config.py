@@ -188,6 +188,7 @@ class DeployConfig:
     serve_cmd: str = ".venv/bin/python -m factory.cli serve"
     health_url: str = "http://127.0.0.1:8000/healthz"
     health_timeout: float = 60.0
+    build_timeout: float = 1800.0    # seconds for build_cmd, and again for smoke_cmd
 
 
 @dataclass
@@ -351,6 +352,8 @@ def from_dict(raw: dict, base_dir: Path | None = None) -> Config:
     keep = cfg.deploy.keep_releases
     if not isinstance(keep, int) or isinstance(keep, bool) or keep < 0:
         raise ValueError(f"deploy.keep_releases: must be a whole number >= 0, got {keep!r}")
+    if not cfg.deploy.build_timeout > 0:
+        raise ValueError(f"deploy.build_timeout: must be above 0, got {cfg.deploy.build_timeout!r}")
     for name, t in _table("targets", raw.get("targets", {})).items():
         t = dict(_table(f"targets.{name}", t))
         ctx = _typed(f"targets.{name}.context", _build(ContextConfig, t.pop("context", {})))

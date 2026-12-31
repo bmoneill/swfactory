@@ -99,6 +99,23 @@ class Supervisor:
             stop_process(self.child, 30)
         self.child = None
 
+    def _try_start(self) -> bool:
+        """False if the server could not be started at all, e.g. a `serve_cmd` that the release does not have."""
+        try:
+            self._start()
+        except OSError as e:
+            log.error("cannot start the server: %s", e)
+            return False
+        return True
+
+    def _keep_serving(self) -> None:
+        """Start the server again if it has exited, or could not be started."""
+        if self.child is not None and self.child.poll() is None:
+            return
+        log.warning("server is not running; restarting")
+        self._stop()  # what it left behind may still hold the port
+        self._try_start()
+
     def healthy(self) -> bool:
         deadline = time.time() + self.cfg.deploy.health_timeout
         ok = False
@@ -128,7 +145,8 @@ class Supervisor:
         previous = self.current.resolve() if self.current.exists() else None
         self._set("building", sha[:12], "Building and testing the new release.", "deploy")
         try:
-            new = build_release(self.cfg.deploy, target.code_repo, sha, self.releases, hold=self._hold)
+            new = build_release(self.cfg.deploy, target.code_repo, sha, self.releases, hold=self._hold,
+                                while_waiting=self._keep_serving)  # a crash must not wait for the build
         except Exception as e:  # the detail (build output) stays in this log, not in the status the UI shows
             log.error("build/smoke failed, keeping current release: %s", e)
             self._set("failed", sha[:12], "The build or smoke test failed; the running release is unchanged.", "deploy")
@@ -137,14 +155,13 @@ class Supervisor:
         try:
             self._stop()
             self._point_current(new)
-            self._start()
-            ok = self.healthy()
+            ok = self._try_start() and self.healthy()
             if not ok:
-                log.error("health check failed; rolling back")
+                log.error("the new release did not start or become healthy; rolling back")
                 self._stop()
                 if previous:
                     self._point_current(previous)
-                    self._start()
+                    self._try_start()
         except BaseException:  # stopped half-way: `current` must not keep naming a release that was never verified
             if previous:
                 self._point_current(previous)
@@ -152,7 +169,8 @@ class Supervisor:
         if ok:
             self._set("healthy", sha[:12], "The new release is running.", "deploy")
             git("tag", "-f", "last-good", sha, cwd=new, check=False)
-            git("push", "-q", "-f", "origin", "refs/tags/last-good", cwd=new, check=False)
+            git("push", "-q", "-f", "origin", "refs/tags/last-good", cwd=new, check=False,
+                while_waiting=self._keep_serving)
             log.info("deployed %s", sha)
             self._prune([new, previous] if previous else [new])
             return True
@@ -174,8 +192,7 @@ class Supervisor:
         name = self._release_name()
         self._set("restarting", name, "Restarting the factory.", "restart")
         self._stop()
-        self._start()
-        if self.healthy():
+        if self._try_start() and self.healthy():
             self._set("healthy", name, "The factory is back up.", "restart")
             return True
         log.error("restart: the server did not become healthy")
@@ -236,10 +253,7 @@ class Supervisor:
             threading.Thread(target=self._beat, daemon=True, name="deploy-heartbeat").start()
             while not self._stop_signal:
                 time.sleep(2)
-                if self.child and self.child.poll() is not None:
-                    log.warning("server exited; restarting")
-                    self._stop()  # what it left behind may still hold the port
-                    self._start()
+                self._keep_serving()
                 self.handle_request()
         finally:
             self._stop_signal = self._stop_signal or signal.SIGTERM  # stopping, whatever the reason
