@@ -15,6 +15,7 @@ import os
 import queue
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -164,21 +165,27 @@ class EventBus:
         payload = json.dumps(e, ensure_ascii=False).encode()
         start, status, code, detail = time.monotonic(), "ok", None, ""
         try:
-            p = subprocess.Popen(h.command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                 env=self._env(h), start_new_session=True)
-            try:
-                _, err = p.communicate(payload, timeout=h.timeout_seconds)
-                code = p.returncode
-                if code != 0:
-                    status, detail = "failed", err.decode(errors="replace")[-STDERR_KEEP:]
-            except subprocess.TimeoutExpired:
-                status = "timeout"
+            # Files, not pipes: a child that the hook detaches would hold a pipe open, and reading it to its end would
+            # stop every later delivery.
+            with tempfile.TemporaryFile() as stdin, tempfile.TemporaryFile() as stderr:
+                stdin.write(payload)
+                stdin.seek(0)
+                p = subprocess.Popen(h.command, stdin=stdin, stdout=subprocess.DEVNULL, stderr=stderr,
+                                     env=self._env(h), start_new_session=True)
                 try:
-                    os.killpg(p.pid, signal.SIGKILL)  # the hook and anything it spawned
-                except ProcessLookupError:
-                    pass
-                p.communicate()
-                detail = f"killed after {h.timeout_seconds:g}s"
+                    code = p.wait(h.timeout_seconds)
+                    if code != 0:
+                        stderr.seek(max(0, stderr.seek(0, os.SEEK_END) - STDERR_KEEP))
+                        status, detail = "failed", stderr.read().decode(errors="replace")
+                except subprocess.TimeoutExpired:
+                    status = "timeout"
+                    try:
+                        os.killpg(p.pid, signal.SIGKILL)  # the hook and anything it spawned
+                    except (ProcessLookupError, PermissionError):
+                        pass
+                    p.kill()  # in case it left the group
+                    p.wait()
+                    detail = f"killed after {h.timeout_seconds:g}s"
         except (OSError, ValueError) as ex:
             status, detail = "error", f"{type(ex).__name__}: {ex}"
         if status != "ok":

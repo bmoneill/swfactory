@@ -74,6 +74,22 @@ class RateLimiter:
         with self._lock:
             self._recent(key).append(time.time())
 
+    def take(self, key: str) -> bool:
+        """Count an attempt before it is made, or return False if `key` is blocked. In one step: requests that only
+        asked `blocked` first would all pass while the earlier ones were still being checked. `release` an attempt
+        that turns out not to be a failure."""
+        with self._lock:
+            recent = self._recent(key)
+            if len(recent) >= self.max:
+                return False
+            recent.append(time.time())
+            return True
+
+    def release(self, key: str) -> None:
+        with self._lock:
+            if self._recent(key):
+                self._fails[key].pop()
+
     def reset(self, key: str) -> None:
         with self._lock:
             self._fails.pop(key, None)
