@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 import base64
+import json
+import logging
 import os
 import re
 import struct
+import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from collections.abc import Callable
@@ -14,9 +18,14 @@ from ..core.models import Status
 from ..llm.types import ImageBlock, ToolSpec
 from ..orchestrator.budget import BudgetExceeded
 from ..sandbox.base import SandboxError
-from .context import SKIP_DIRS
+from .context import MAX_FILE_BYTES, SKIP_DIRS
+
+log = logging.getLogger("factory.tools")
 
 MAX_OUTPUT = 20_000
+MAX_MATCHES = 200
+SEARCH_SECONDS = 10
+SEARCH_WORKER = Path(__file__).with_name("search_worker.py")
 
 
 @dataclass
@@ -81,9 +90,30 @@ def read_file(ctx, a):
     p = _sb(ctx).resolve(a["path"])
     if not p.is_file():
         return f"error: {a['path']} is not a file"
+    size = p.stat().st_size
+    if size > MAX_FILE_BYTES:
+        if not (a.get("start") or a.get("end")):
+            return f"error: {a['path']} is {size} bytes; read part of it with start and end"
+        return _line_range(p, int(a.get("start") or 1), int(a["end"]) if a.get("end") else None)
     lines = p.read_text(errors="replace").splitlines()
     s, e = int(a.get("start") or 1), int(a.get("end") or len(lines))
     return _trim("\n".join(f"{i}\t{l}" for i, l in enumerate(lines[s - 1:e], s)))
+
+
+def _line_range(p: Path, start: int, end: int | None) -> str:
+    """Lines `start` to `end` of a file too large to load: read in pieces, stopping once there is enough to show."""
+    out, size, n, at_start = [], 0, 1, True
+    with p.open(errors="replace") as f:
+        while (end is None or n <= end) and size <= MAX_OUTPUT:
+            piece = f.readline(MAX_OUTPUT)
+            if not piece:
+                break
+            if at_start and n >= start:  # only the beginning of a line longer than a piece is shown
+                out.append(f"{n}\t" + piece.rstrip("\n"))
+                size += len(out[-1]) + 1
+            at_start = piece.endswith("\n")
+            n += at_start
+    return _trim("\n".join(out))
 
 
 MAX_IMAGE_BYTES = 3_000_000
@@ -144,7 +174,7 @@ def search(ctx, a):
     base = sb.resolve(a.get("path") or ".")
     if not base.exists():
         return f"error: {a['path']} does not exist"
-    rx, out = re.compile(a["pattern"]), []
+    files, large = [], 0
     # os.walk yields nothing for a file, and does not descend into symlinked directories
     for dirpath, dirnames, filenames in [(base.parent, [], [base.name])] if base.is_file() else os.walk(base):
         dirnames[:] = sorted(d for d in dirnames if d.lower() != ".git" and d not in SKIP_DIRS)
@@ -152,27 +182,42 @@ def search(ctx, a):
             rel = (Path(dirpath) / name).relative_to(root)
             try:
                 f = sb.resolve(str(rel))  # a symlink may point anywhere on the host: confine it
-            except SandboxError:
+                if not f.is_file():
+                    continue
+                if f.stat().st_size > MAX_FILE_BYTES:
+                    large += 1
+                    continue
+            except (SandboxError, OSError):
                 continue
-            if not f.is_file():
-                continue
-            try:
-                for i, line in enumerate(f.read_text().splitlines(), 1):
-                    if rx.search(line):
-                        out.append(f"{rel}:{i}:{line[:200]}")
-            except (UnicodeDecodeError, OSError):
-                continue
-            if len(out) >= 200:
-                return "\n".join(out[:200])
-    return "\n".join(out) or "no matches"
+            files.append((str(rel), str(f)))
+    job = {"pattern": a["pattern"], "files": files, "limit": MAX_MATCHES, "seconds": SEARCH_SECONDS + 5}
+    try:
+        p = subprocess.run([sys.executable, "-I", "-S", str(SEARCH_WORKER)], input=json.dumps(job).encode(),
+                           capture_output=True, timeout=SEARCH_SECONDS)
+    except subprocess.TimeoutExpired:
+        return f"error: the search did not finish within {SEARCH_SECONDS} seconds; use a simpler pattern or a narrower path"
+    if p.returncode != 0:
+        log.warning("search worker failed (%s): %s", p.returncode, p.stderr.decode(errors="replace")[-500:])
+        return "error: the search failed; use a simpler pattern or a narrower path"
+    result = json.loads(p.stdout)
+    if "error" in result:
+        return f"error: {result['error']}"
+    note = f"\n[{large} files over {MAX_FILE_BYTES} bytes were not searched]" if large else ""
+    return ("\n".join(result["matches"]) or "no matches") + note
 
 
 @tool("write_file", "Create or overwrite a file in the workspace.", {"path": S, "content": S}, ["path", "content"])
 def write_file(ctx, a):
     p = _sb(ctx).resolve(a["path"])
+    if p.exists() and not p.is_file():  # opening a FIFO for writing waits for a reader that never comes
+        return f"error: {a['path']} is not a regular file"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(a["content"])
     return f"wrote {a['path']} ({len(a['content'])} chars)"
+
+
+def _crlf(s: str) -> str:
+    return re.sub(r"\r?\n", "\r\n", s)
 
 
 @tool("apply_patch", "Replace one exact occurrence of old_text with new_text in an existing file.",
@@ -181,11 +226,21 @@ def apply_patch(ctx, a):
     p = _sb(ctx).resolve(a["path"])
     if not p.is_file():
         return f"error: {a['path']} does not exist"
-    text = p.read_text()
-    n = text.count(a["old_text"])
+    if p.stat().st_size > MAX_FILE_BYTES:
+        return f"error: {a['path']} is over {MAX_FILE_BYTES} bytes, too large to patch; edit it with a command"
+    with p.open(newline="") as f:  # keep every line ending as it is
+        text = f.read()
+    old, new = a["old_text"], a["new_text"]
+    if "\r\n" in text:  # the model writes "\n" whatever the file uses
+        if old not in text:
+            old = _crlf(old)
+        if "\r\n" in old or "\n" not in old:
+            new = _crlf(new)
+    n = text.count(old)
     if n != 1:
         return f"error: old_text must match exactly once, found {n} matches"
-    p.write_text(text.replace(a["old_text"], a["new_text"], 1))
+    with p.open("w", newline="") as f:
+        f.write(text.replace(old, new, 1))
     return f"patched {a['path']}"
 
 
@@ -217,20 +272,27 @@ def create_issue(ctx, a):
     target = a.get("target") or ctx.target
     if target not in (ctx.allowed_targets or (ctx.target,)):
         return f"error: you may not file issues in target {target!r}"
+    ids = a.get("feedback_ids") or []
+    # checked before anything is filed: an error afterwards would lead the agent to file the issue again
+    if not isinstance(ids, list) or not all(str(i).isdecimal() and 0 < int(str(i)) < 2**63 for i in ids):
+        return f"error: feedback_ids must be a list of feedback numbers, got {ids!r}; no issue was created"
+    ids = [int(str(i)) for i in ids]
     if not ctx.fx.budget.take_agent_issue():
         return "error: daily cap on agent-created issues reached"
-    ref = ""
     store = ctx.fx.stores[target]
     body = a["body"]
-    if a.get("feedback_ids"):
-        body += "\n\nFeedback: " + ", ".join(f"#{i}" for i in a["feedback_ids"])
+    if ids:
+        body += "\n\nFeedback: " + ", ".join(f"#{i}" for i in ids)
     issue = store.create(title=a["title"], body=body, actor=ctx.actor, labels=a.get("labels") or [],
                          run=ctx.run_id)  # always 'proposed' for agents (enforced by the state machine)
-    if a.get("feedback_ids"):
-        ref = f"{target}/{issue.id}"
-        ctx.fx.db.set_feedback_status([int(i) for i in a["feedback_ids"]], "clustered",
-                                      retro_run_id=ctx.run_id, issue_ref=ref)
-    return f"created issue {issue.id} in {target} (proposed)"
+    note = ""
+    if ids:
+        try:
+            ctx.fx.db.set_feedback_status(ids, "clustered", retro_run_id=ctx.run_id, issue_ref=f"{target}/{issue.id}")
+        except Exception as e:  # the issue exists, so this must not read as a failure to create it
+            log.warning("could not mark feedback %s as filed in %s/%s: %s", ids, target, issue.id, e)
+            note = "; the feedback could not be marked, do not file the issue again"
+    return f"created issue {issue.id} in {target} (proposed){note}"
 
 
 @tool("ask_question", "Ask the human one clarifying question. Ends your run; the issue waits for an answer.",

@@ -125,7 +125,8 @@ class Scheduler:
         if new_fb >= o.retro_feedback_threshold:
             return "feedback backlog"
         since = last or "1970-01-01T00:00:00Z"
-        if sum(r["outcome"] in WORK_FAILURES for r in db.runs_since(since)) >= o.retro_failure_threshold:
+        failed = sum(r["outcome"] in WORK_FAILURES and r["finished"] > since for r in db.runs_finished_since(since))
+        if failed >= o.retro_failure_threshold:
             return "repeated failures"
         if o.retro_interval_hours > 0 and new_fb > 0:
             if _age(last) >= o.retro_interval_hours * 3600:
