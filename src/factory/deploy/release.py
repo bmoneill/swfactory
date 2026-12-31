@@ -20,6 +20,7 @@ import re
 import shutil
 import signal
 import subprocess
+import tempfile
 import time
 from contextlib import nullcontext
 from pathlib import Path
@@ -34,6 +35,8 @@ RECENT = 600.0             # how long a finished deploy's outcome stays on the b
 ACTIVE = ("queued", "building", "restarting")
 ACTIONS = ("deploy", "restart")
 PRUNE_MIN_AGE = 3600.0     # a release touched this recently may still be building, so it is never pruned
+WAIT_POLL = 1.0            # seconds between calls of `while_waiting` during a build
+OUTPUT_KEEP = 20_000       # bytes read back from the end of a build's output
 _RELEASE_NAME = re.compile(r"[0-9a-f]{7,12}\Z")
 
 
@@ -111,16 +114,18 @@ def deploy_state(data_dir: Path, now: float | None = None) -> dict:
 
 
 # ---- supervisor side
-def build_release(cfg: DeployConfig, repo_url: str, sha: str, releases: Path, hold=nullcontext) -> Path:
-    """Check out `sha` into releases/<sha>/ and run the build and smoke commands. Raises on failure. `hold` is a
-    context manager that holds back a stop signal (see Supervisor._hold)."""
+def build_release(cfg: DeployConfig, repo_url: str, sha: str, releases: Path, hold=nullcontext,
+                  while_waiting=None) -> Path:
+    """Check out `sha` into releases/<sha>/ and run the build and smoke commands. Raises on failure, or when one of
+    them runs longer than `cfg.build_timeout`. `hold` is a context manager that holds back a stop signal (see
+    Supervisor._hold); `while_waiting` is called about once a second while the clone and the commands run."""
     dest = releases / sha[:12]
     if not dest.exists():
         releases.mkdir(parents=True, exist_ok=True)
         tmp = releases / f".{sha[:12]}.tmp"  # renamed when complete: an interrupted clone must not look like a release
         shutil.rmtree(tmp, ignore_errors=True)
         try:
-            git("clone", "-q", repo_url, str(tmp))
+            git("clone", "-q", repo_url, str(tmp), while_waiting=while_waiting)
             os.rename(tmp, dest)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -129,26 +134,40 @@ def build_release(cfg: DeployConfig, repo_url: str, sha: str, releases: Path, ho
     for label, cmd in (("build", cfg.build_cmd), ("smoke", cfg.smoke_cmd)):
         if not cmd:
             continue
-        code, out = _run(cmd, dest, hold)
+        code, out = _run(cmd, dest, hold, cfg.build_timeout, while_waiting)
+        if code is None:
+            raise RuntimeError(f"release {label} did not finish within {cfg.build_timeout:g}s:\n{out[-2000:]}")
         if code != 0:
             raise RuntimeError(f"release {label} failed:\n{out[-2000:]}")
     os.utime(dest)
     return dest
 
 
-def _run(cmd: str, cwd: Path, hold) -> tuple[int, str]:
-    """Run a shell command in a process group of its own, so that everything it started is stopped if we are."""
+def _run(cmd: str, cwd: Path, hold, timeout: float, while_waiting=None) -> tuple[int | None, str]:
+    """Run a shell command in a process group of its own, so that everything it started is stopped if we are, or if it
+    is not done after `timeout` seconds (the exit code is then None). The output goes to a file: a process that the
+    command leaves behind cannot keep us waiting by holding a pipe open."""
     p = None
-    try:
-        with hold():
-            p = subprocess.Popen(cmd, shell=True, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                 text=True, errors="replace", start_new_session=True)
-        out, err = p.communicate()
-    except BaseException:
-        if p:
-            stop_process(p, 5)
-        raise
-    return p.returncode, out + err
+    with tempfile.TemporaryFile() as output:
+        try:
+            with hold():
+                p = subprocess.Popen(cmd, shell=True, cwd=cwd, stdout=output, stderr=subprocess.STDOUT,
+                                     start_new_session=True)
+            deadline, code = time.monotonic() + timeout, None
+            while code is None and (left := deadline - time.monotonic()) > 0:
+                try:
+                    code = p.wait(min(left, WAIT_POLL))
+                except subprocess.TimeoutExpired:
+                    if while_waiting:
+                        while_waiting()
+            if code is None:
+                stop_process(p, 5)
+        except BaseException:
+            if p:
+                stop_process(p, 5)
+            raise
+        output.seek(max(0, output.seek(0, os.SEEK_END) - OUTPUT_KEEP))
+        return code, output.read().decode(errors="replace")
 
 
 def stop_process(p: subprocess.Popen, grace: float) -> None:

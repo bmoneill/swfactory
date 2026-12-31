@@ -4,6 +4,7 @@ The last section needs Docker and the images built (see factory.toml.example); C
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import time
 import tomllib
@@ -12,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from factory.core.config import SandboxConfig, load_config
+from factory.sandbox import docker as docker_sandbox
 from factory.sandbox import process
 from factory.sandbox.docker import DockerSandbox, make_sandbox
 from factory.sandbox.local import LocalSandbox
@@ -127,6 +129,39 @@ def test_docker_container_that_finishes_is_not_killed(tmp_path, fake_docker):
     assert len(fake_docker()) == 1
 
 
+# ------------------------------------------------------------------ containers that outlive the factory
+def test_container_has_a_workspace_label_and_a_time_limit_of_its_own(tmp_path, fake_docker):
+    DockerSandbox(tmp_path, SandboxConfig()).run("true", timeout=100)
+    run = fake_docker()[0]
+    assert f"--label factory.workspace={tmp_path.resolve()}" in run
+    assert f"sh {100 + docker_sandbox.GRACE_SECONDS} true" in run
+
+
+@pytest.mark.skipif(not shutil.which("timeout"), reason="needs the `timeout` command")
+def test_the_time_limit_inside_the_container_stops_the_command():
+    t = time.monotonic()
+    r = subprocess.run(["sh", "-c", docker_sandbox.TIME_LIMITED, "sh", "1", "sleep 60"], capture_output=True)
+    assert r.returncode != 0 and time.monotonic() - t < 30
+    r = subprocess.run(["sh", "-c", docker_sandbox.TIME_LIMITED, "sh", "60", "exit 7"], capture_output=True)
+    assert r.returncode == 7
+
+
+def test_leftover_containers_of_these_workspaces_are_removed(monkeypatch, tmp_path):
+    calls = []
+
+    def fake(*args):
+        calls.append(args)
+        return f"aaa\t{tmp_path}/work/p/1\nbbb\t/another/factory/work/p/2\n"
+    monkeypatch.setattr(docker_sandbox, "_docker", fake)
+    docker_sandbox.remove_leftovers(tmp_path / "work")
+    assert calls[1] == ("rm", "-f", "aaa") and "label=factory.workspace" in calls[0]
+
+
+def test_a_missing_docker_does_not_stop_the_start(monkeypatch, tmp_path):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    docker_sandbox.remove_leftovers(tmp_path)
+
+
 # ------------------------------------------------------------------ the shipped example
 def test_example_needs_no_network_and_says_how_to_build_its_images():
     cfg, text = load_config(EXAMPLE), EXAMPLE.read_text()
@@ -174,6 +209,24 @@ def test_real_container_is_isolated_and_cleaned_up(tmp_path, monkeypatch):
             break
         time.sleep(0.2)
     assert not left
+
+
+@docker
+def test_real_container_ends_itself_and_can_be_removed_after_its_factory(tmp_path, monkeypatch):
+    """Without the factory that started it: only `docker` itself is run here."""
+    sb = make_sandbox(load_config(EXAMPLE).sandbox, tmp_path)
+    argv = []
+    monkeypatch.setattr(docker_sandbox, "run_bounded", lambda cmd, *a: argv.extend(cmd))
+    monkeypatch.setattr(docker_sandbox, "GRACE_SECONDS", 0)
+    sb.run("sleep 300", timeout=3)
+    t = time.monotonic()
+    subprocess.run(argv, capture_output=True, timeout=120)
+    assert time.monotonic() - t < 60
+
+    detached = [*argv[:2], "-d", *argv[2:-2], "300", "sleep 300"]
+    cid = subprocess.run(detached, capture_output=True, text=True, check=True).stdout.strip()
+    docker_sandbox.remove_leftovers(tmp_path)
+    assert subprocess.run(["docker", "inspect", cid], capture_output=True).returncode != 0
 
 
 @docker

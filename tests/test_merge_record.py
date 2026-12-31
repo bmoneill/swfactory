@@ -84,3 +84,21 @@ def test_merge_counts_when_only_the_issue_repo_push_fails(env, monkeypatch):
     monkeypatch.setattr(st, "_g", no_push)
     merge_issue(fx, "project", "0001", st.get("0001").head_sha, human("t"))
     assert st.get("0001").status == Status.MERGED
+
+
+def test_a_push_that_times_out_after_main_was_updated_still_counts(env, monkeypatch):
+    fx, st, _ = env
+    repo = fx.repos["project"]
+    real = repo.git_in
+
+    def push_then_time_out(wt, *a, **kw):
+        out = real(wt, *a, **kw)
+        if a[0] == "push":
+            raise GitError(a, 124, "git push timed out after 300s")
+        return out
+
+    monkeypatch.setattr(repo, "git_in", push_then_time_out)
+    sha = merge_issue(fx, "project", "0001", st.get("0001").head_sha, human("t"))
+    assert st.get("0001").status == Status.MERGED
+    repo.sync()
+    assert repo.remote_head("main") == sha

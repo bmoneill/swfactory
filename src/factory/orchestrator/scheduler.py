@@ -9,6 +9,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 
 from ..agents.roles import retro, review, triage
 from ..core.models import ORCHESTRATOR, Status
+from ..sandbox.docker import remove_leftovers
 from . import artifacts
 from .runs import process_issue
 from datetime import UTC, datetime
@@ -215,6 +216,18 @@ class Scheduler:
                 return
 
     # ---- background thread
+    def _remove_leftovers(self) -> None:
+        """Containers and worktrees that an earlier process of this factory was still using when it ended. Containers
+        first: they write to the worktrees."""
+        fx = self.fx
+        if any(fx.cfg.sandbox_for(name).kind == "docker" for name in fx.cfg.targets):
+            remove_leftovers(fx.cfg.data_dir / "work")
+        for name, repo in fx.repos.items():
+            try:
+                repo.remove_leftover_worktrees()
+            except OSError as e:
+                log.warning("cannot remove leftover worktrees of %s: %s", name, e)
+
     def _claim_data_dir(self) -> None:
         """One orchestrator per data directory: a second one would take the first one's running work for left over."""
         f = open(self.fx.cfg.data_dir / "orchestrator.lock", "w")
@@ -224,6 +237,7 @@ class Scheduler:
             f.close()
             raise SystemExit(f"error: another factory is already running on {self.fx.cfg.data_dir}") from None
         self._data_lock = f
+        self._remove_leftovers()  # safe only now that no other factory can be using them
 
     def start(self) -> None:
         self._claim_data_dir()

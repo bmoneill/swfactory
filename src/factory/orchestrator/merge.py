@@ -5,7 +5,7 @@ import logging
 
 from ..core.models import ORCHESTRATOR, Status, actor_class
 from ..core.statemachine import TransitionError
-from ..vcs.git import GitError
+from ..vcs.git import GitError, git_ok
 
 log = logging.getLogger("factory.merge")
 
@@ -72,9 +72,21 @@ def _merge(fx, target: str, issue_id: str, reviewed_sha: str, actor: str) -> str
             try:                                        # (4) fast-forward main, never force
                 repo.git_in(wt, "push", "-q", "origin", f"HEAD:refs/heads/{repo.main}")
             except GitError as e:
-                raise MergeError(f"could not update {repo.main} (it moved?): {e.out.strip()[:300]}")
+                if not _landed(repo, new):
+                    raise MergeError(f"could not update {repo.main} (it moved?): {e.out.strip()[:300]}")
+                log.warning("pushing %s reported a failure, but it has the merge: %s", repo.main, e)
             _record(store, issue_id, issue.branch, head, new, repo.main, actor)  # (5)
     return new
+
+
+def _landed(repo, new: str) -> bool:
+    """Whether main on the remote contains `new`. A push can fail, or run out of time, after the remote has taken it,
+    for example while a slow server-side hook runs."""
+    try:
+        repo.sync()
+    except GitError:
+        return False
+    return git_ok("merge-base", "--is-ancestor", new, repo.main_ref, cwd=repo.path)
 
 
 def _record(store, issue_id: str, branch: str, head: str, new: str, main: str, actor: str) -> None:

@@ -87,6 +87,15 @@ class CodeRepo:
             git("worktree", "prune", cwd=self.path, check=False)
             git("worktree", "remove", "--force", str(stale), cwd=self.path, check=False)
 
+    def remove_leftover_worktrees(self) -> None:
+        """Delete every worktree no live run in this process owns: a killed factory never ran the clean-up below. Only
+        for the start of the one factory that uses `work_dir`."""
+        with self._lock:
+            for path in self.work_dir.iterdir():
+                if path.is_dir() and not path.is_symlink() and path.resolve() not in self._gitdirs:
+                    shutil.rmtree(path, ignore_errors=True)
+            git("worktree", "prune", cwd=self.path, check=False)
+
     @contextmanager
     def worktree(self, branch: str | None = None, start: str | None = None):
         """Yield a fresh worktree path. With `branch`, creates/resets that local branch at `start`;
