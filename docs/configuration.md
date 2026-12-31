@@ -2,8 +2,8 @@
 
 The factory reads one TOML file. The default is `factory.toml` in the current
 directory; `--config FILE` or `FACTORY_CONFIG` names another. Start from
-[factory.toml.example](../factory.toml.example) and the setup steps in the
-[README](../README.md#setup).
+[factory.toml.example](../factory.toml.example) and the steps in
+[Setup](setup.md).
 
 - The file is read once, at start. Restart the factory after a change.
 - An unknown section or key, or a value of the wrong type, is an error.
@@ -133,7 +133,7 @@ overrides any of these keys for one target.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `kind` | `"docker"` or `"local"` | `"docker"` | `"local"` runs commands on the host without isolation, and only when `FACTORY_ALLOW_UNSAFE=1` is set. |
-| `image` | string | `"python:3.12-slim"` | Docker image. It must contain everything that `test_cmd` needs. The default has neither git nor pytest, so build and name an image as the README describes. |
+| `image` | string | `"python:3.12-slim"` | Docker image. It must contain everything that `test_cmd` needs. The default has neither git nor pytest, so [build and name an image](setup.md#build-the-sandbox-images). |
 | `memory` | string | `"2g"` | Memory limit of a container, as for `docker run --memory`. |
 | `cpus` | string | `"2"` | CPU limit of a container, as for `docker run --cpus`. Write it in quotes. |
 | `timeout` | integer | `600` | Seconds after which a command is killed. |

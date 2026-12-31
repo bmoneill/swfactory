@@ -119,10 +119,11 @@ def test_options_before_the_action_still_work(run, capsys):
     assert "project/0001\tproposed\tEarly" in capsys.readouterr().out
 
 
-def test_readme_commands_parse():
-    text = (ROOT / "README.md").read_text()
+def test_documented_commands_parse():
+    pages = [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]
+    blocks = [b for p in pages for b in re.findall(r"^```bash\n(.*?)^```", p.read_text(), re.M | re.S)]
     seen = set()
-    for line in re.findall(r"^factory (.*)$", text, re.M):
+    for line in re.findall(r"^factory (.*)$", "".join(blocks), re.M):
         args = cli._parser().parse_args(shlex.split(line, comments=True))
         seen.add((args.cmd, getattr(args, "action", None)))
     assert {("serve", None), ("issue", "create"), ("user", "set-password"), ("release", None)} <= seen
