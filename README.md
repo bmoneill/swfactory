@@ -3,6 +3,9 @@
     <a href="https://github.com/bmoneill/swfactory/actions/workflows/ci.yml">
     <img alt="CI" src="https://github.com/bmoneill/swfactory/actions/workflows/ci.yml/badge.svg?branch=main" />
     </a>
+    <a href="https://coveralls.io/github/bmoneill/swfactory?branch=main">
+    <img alt="Coverage Status" src="https://coveralls.io/repos/github/bmoneill/swfactory/badge.svg?branch=main" />
+    </a>
 </div>
 
 <img alt="Dashboard Image" src="https://oneill.sh/img/swfactory-dashboard.png" />
