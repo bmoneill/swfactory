@@ -146,6 +146,23 @@ def test_a_signal_while_a_process_starts_is_held_back(tmp_path):
     sup._on_signal(signal.SIGTERM, None)                                # a second one does not interrupt the cleanup
 
 
+def test_the_health_poll_stops_even_if_the_stop_exception_was_lost(tmp_path, monkeypatch):
+    """A signal that lands in a weakref callback has its SystemExit ignored by Python."""
+    (tmp_path / "factory.toml").write_text('[targets.factory]\ncode_repo = "unused"\n')
+    sup = supervisor.Supervisor(load_config(tmp_path / "factory.toml"), "factory.toml")
+
+    def get(*a, **kw):
+        try:
+            sup._on_signal(signal.SIGTERM, None)
+        except SystemExit:
+            pass
+        return supervisor.httpx.Response(200)
+
+    monkeypatch.setattr(supervisor.httpx, "get", get)
+    with pytest.raises(SystemExit):
+        sup.healthy()
+
+
 def test_an_interrupted_deploy_is_still_reported_by_the_next_supervisor(tmp_path, monkeypatch):
     (tmp_path / "factory.toml").write_text('[targets.factory]\ncode_repo = "unused"\n')
     sup = supervisor.Supervisor(load_config(tmp_path / "factory.toml"), "factory.toml")

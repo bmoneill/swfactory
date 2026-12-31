@@ -101,16 +101,20 @@ class Supervisor:
 
     def healthy(self) -> bool:
         deadline = time.time() + self.cfg.deploy.health_timeout
-        while time.time() < deadline:
+        ok = False
+        while not self._stop_signal and time.time() < deadline:
             if self.child and self.child.poll() is not None:
-                return False
+                break
             try:
                 if httpx.get(self.cfg.deploy.health_url, timeout=2).status_code == 200:
-                    return True
+                    ok = True
+                    break
             except httpx.HTTPError:
                 pass
             time.sleep(1)
-        return False
+        if self._stop_signal:  # Python drops the handler's SystemExit if it lands in a finalizer or weakref callback
+            raise SystemExit(0)
+        return ok
 
     def _point_current(self, release: Path) -> None:
         tmp = self.releases / ".current.tmp"
