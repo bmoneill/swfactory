@@ -139,8 +139,10 @@ def test_container_has_a_workspace_label_and_a_time_limit_of_its_own(tmp_path, f
 
 @pytest.mark.skipif(not shutil.which("timeout"), reason="needs the `timeout` command")
 def test_the_time_limit_inside_the_container_stops_the_command():
+    # `exec`, because out here some `timeout`s kill the command's shell and leave what it started running. In the
+    # container that does not matter: the wrapper's exit ends every process there.
     t = time.monotonic()
-    r = subprocess.run(["sh", "-c", docker_sandbox.TIME_LIMITED, "sh", "1", "sleep 60"], capture_output=True)
+    r = subprocess.run(["sh", "-c", docker_sandbox.TIME_LIMITED, "sh", "1", "exec sleep 60"], capture_output=True)
     assert r.returncode != 0 and time.monotonic() - t < 30
     r = subprocess.run(["sh", "-c", docker_sandbox.TIME_LIMITED, "sh", "60", "exit 7"], capture_output=True)
     assert r.returncode == 7
