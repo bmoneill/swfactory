@@ -254,13 +254,9 @@ class Db:
         runs = self.list_runs(target=target, issue_id=issue_id, role=role, limit=1)
         return runs[0] if runs else None
 
-    def runs_since(self, ts: str, outcome: str | None = None) -> list[dict]:
-        q, args = "SELECT * FROM runs WHERE started>?", [ts]
-        if outcome:
-            q += " AND outcome=?"
-            args.append(outcome)
+    def runs_finished_since(self, ts: str) -> list[dict]:
         with self._c() as c:
-            return [dict(r) for r in c.execute(q + " ORDER BY started", args).fetchall()]
+            return [dict(r) for r in c.execute("SELECT * FROM runs WHERE finished>=? ORDER BY finished, id", (ts,))]
 
     def add_artifact(self, run_id: str, path: str, size: int, sha256: str) -> None:
         with self._c() as c:

@@ -15,8 +15,10 @@ def gather(fx) -> tuple[str, list[dict]]:
                      f"target={f['target']} issue={f['issue_id'] or '-'} step={f['step_ref']}: {f['text']}")
     if not fb:
         lines.append("(none)")
-    lines.append("\n## Runs since last retro")
-    for r in db.runs_since(since):
+    lines.append("\n## Runs finished since last retro")
+    for r in db.runs_finished_since(since):  # by finish: a run still going at the last retro had no outcome yet
+        if r["role"] == "retro" and r["outcome"] == "ok":
+            continue
         lines.append(f"- {r['id']} {r['role']} {r['target']}/{r['issue_id']} outcome={r['outcome']} "
                      f"prompt=v{r['prompt_version']} {(r['summary'] or '')[:160]}")
     lines.append("\n## Issues previously filed by Retro and their fate")
@@ -31,6 +33,7 @@ def gather(fx) -> tuple[str, list[dict]]:
 
 def run(fx):
     target = fx.cfg.factory_target
+    seen = now()  # the next retro looks at what finishes from here on, not from when this one ends
     text, fb = gather(fx)
     ctx = Context({}, text, {"layers": [{"layer": "retro-input", "chars": len(text)}]})
     out = execute_role(fx, role="retro", target=target, issue_id=None, root=None, context=ctx,
@@ -46,7 +49,7 @@ def run(fx):
         if left:
             fx.db.set_feedback_status(left, "dismissed", retro_run_id=out.run_id, reason="reviewed by retro; no action")
     if r.stop_reason in ("finish", "stopped"):  # a failed retro is still due; the scheduler tries it again
-        fx.db.kv_set("retro.last", now())
+        fx.db.kv_set("retro.last", seen)
     fx.db.finish_run(out.run_id, outcome="ok" if r.stop_reason == "finish" else r.stop_reason,
                      summary=r.summary or r.error)
     return out
