@@ -10,7 +10,7 @@ import pytest
 
 from factory.core.db import Db
 from factory.core.events import EventBus, HookConfig
-from factory.web.auth import RateLimiter
+from factory.web.auth import RateLimiter, TooManyCodes
 from tests.test_web import make_client
 
 
@@ -42,6 +42,48 @@ def test_parallel_guesses_do_not_pass_the_limit(tmp_path, monkeypatch):
         with ThreadPoolExecutor(20) as ex:
             codes = list(ex.map(guess, range(20)))
     assert len(checked) == auth.limiter.max and codes.count(429) == 20 - auth.limiter.max
+
+
+def codes_sent(auth, monkeypatch, request, step):
+    """Run `request` 20 times in parallel, each pausing at `users.<step>`, and return how the calls ended and how
+    many codes were mailed."""
+    sent, real = [], getattr(auth.users, step)
+
+    def slow(*a):
+        time.sleep(0.3)  # every request has asked for quota before the first one gets further
+        return real(*a)
+    monkeypatch.setattr(auth.users, step, slow)
+    monkeypatch.setattr(auth.mailer, "send", lambda *a: sent.append(a))
+
+    def call(_):
+        try:
+            return request()
+        except TooManyCodes:
+            return "refused"
+    with ThreadPoolExecutor(20) as ex:
+        return list(ex.map(call, range(20))), len(sent)
+
+
+@pytest.fixture
+def auth_user(tmp_path):
+    auth = make_client(tmp_path).app.state.auth
+    user = auth.users.by_name("admin")
+    auth.users.set_email(user.id, "admin@example.com")
+    return auth, auth.users.get(user.id)
+
+
+def test_parallel_sign_ins_do_not_pass_the_code_quota(auth_user, monkeypatch):
+    auth, user = auth_user
+    results, sent = codes_sent(auth, monkeypatch, lambda: auth.begin_login(user), "new_challenge")
+    assert sent == auth.mail_limiter.max and results.count("refused") == 20 - auth.mail_limiter.max
+
+
+def test_a_resend_that_sends_nothing_uses_no_quota(auth_user, monkeypatch):
+    auth, user = auth_user
+    cid, _ = auth.users.new_challenge(user.id, 600)  # just sent, so a resend is refused for a minute
+    for _ in range(auth.mail_limiter.max * 2):
+        assert auth.resend_code(cid) is False
+    assert not auth.mail_limiter.blocked(f"u{user.id}")
 
 
 def script(tmp_path, body):
