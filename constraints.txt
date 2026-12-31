@@ -23,6 +23,8 @@ click==8.5.1
     # via uvicorn
 colorama==0.4.6 ; sys_platform == 'win32'
     # via pytest
+coverage==7.18.1
+    # via pytest-cov
 fastapi==0.170.6
     # via swfactory (pyproject.toml)
 h11==0.16.0
@@ -50,7 +52,9 @@ opentelemetry-api==1.46.2
 packaging==26.4
     # via pytest
 pluggy==1.7.0
-    # via pytest
+    # via
+    #   pytest
+    #   pytest-cov
 pycparser==3.12 ; implementation_name != 'PyPy'
     # via cffi
 pydantic==2.14.4
@@ -60,6 +64,10 @@ pydantic-core==2.50.5
 pygments==2.21.1
     # via pytest
 pytest==9.2.0
+    # via
+    #   swfactory (pyproject.toml)
+    #   pytest-cov
+pytest-cov==7.1.0
     # via swfactory (pyproject.toml)
 python-multipart==0.0.37
     # via swfactory (pyproject.toml)

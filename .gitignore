@@ -4,4 +4,6 @@ __pycache__/
 data/
 releases/
 .pytest_cache/
+.coverage
+coverage.xml
 factory.toml

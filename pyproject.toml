@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "ruff>=0.13"]
+dev = ["pytest>=8.0", "pytest-cov>=5.0", "ruff>=0.13"]
 
 [project.urls]
 Homepage = "https://github.com/bmoneill/swfactory"
@@ -34,6 +34,9 @@ factory = ["agents/prompts/*.md", "web/templates/*.html", "web/static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.coverage.run]
+relative_files = true  # report paths as Coveralls sees them in the repo
 
 [tool.ruff]
 line-length = 100

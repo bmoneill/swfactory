@@ -38,11 +38,17 @@ jobs:
           cache: pip
       - run: pip install -c constraints.txt -e ".[dev]"
       - name: Unit tests
-        run: pytest -q
+        run: pytest -q --cov=factory --cov-report=xml
       - name: Smoke test
         run: python -m factory.smoke
         env:
           FACTORY_ALLOW_UNSAFE: "1"
+      - name: Upload coverage to Coveralls
+        if: matrix.python-version == '3.12'  # one report per build is enough
+        uses: coverallsapp/github-action@v2
+        with:
+          file: coverage.xml
+          format: cobertura
 
   sandbox:
     runs-on: ubuntu-latest
