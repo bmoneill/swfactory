@@ -67,18 +67,23 @@ async def login(request: Request):
                                  "are not using https, do so, or set [server] secure_cookies = false")
     if not pre or not secrets.compare_digest(pre, str(f.get("csrf", ""))):
         raise HTTPException(403, "bad CSRF token")
+    # An attempt counts from here on, before the slow password check, so parallel requests cannot pass the limit
+    if not auth.limiter.take(keys[0]):
+        return too_many()
     # Failures against one username come from anywhere, so the per-user limit must not shut the real user out.
     # While it is tripped, wrong passwords are refused as before, but a right one still goes on to the emailed
     # code, which an attacker without the mailbox cannot pass. Without 2FA there is no such check: refuse it.
-    user_blocked = auth.limiter.blocked(keys[1])
+    user_blocked = not auth.limiter.take(keys[1])
     user = await run_in_threadpool(auth.check_password, username, str(f.get("password", "")))
     if not user:
-        for k in keys:
-            auth.limiter.fail(k)
         auth.users.audit("anon", "login_failed", username[:40])
         if user_blocked:
             return too_many()
         return RedirectResponse("/login?error=Invalid+credentials", status_code=303)
+    # the password was right: take back what was counted, which is nothing for a user key that was already blocked
+    auth.limiter.release(keys[0])
+    if not user_blocked:
+        auth.limiter.release(keys[1])
     if not auth.two_factor:
         if user_blocked:
             return too_many()
@@ -121,12 +126,11 @@ async def verify(request: Request):
     if not secrets.compare_digest(str(f.get("csrf", "")), ch["csrf"]):
         raise HTTPException(403, "bad CSRF token")
     ipkey = f"ip:{_ip(request)}"
-    if auth.limiter.blocked(ipkey):
+    if not auth.limiter.take(ipkey):
         return _verify_page(request, ch, 429, error="Too many attempts; try later.")
     status, user = await run_in_threadpool(auth.finish_login, ch["cid"], str(f.get("code", ""))[:16])
     if status == "ok":
         return _signed_in(request, user, [ipkey, f"user:{user.username}"])
-    auth.limiter.fail(ipkey)
     if status == "bad":
         return _verify_page(request, ch, 400, error="That code is not right.")
     resp = RedirectResponse("/login?error=" + quote("That code expired or was tried too often. Sign in again."),

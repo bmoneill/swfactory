@@ -74,6 +74,22 @@ class RateLimiter:
         with self._lock:
             self._recent(key).append(time.time())
 
+    def take(self, key: str) -> bool:
+        """Count an attempt before it is made, or return False if `key` is blocked. In one step: requests that only
+        asked `blocked` first would all pass while the earlier ones were still being checked. `release` an attempt
+        that turns out not to be a failure."""
+        with self._lock:
+            recent = self._recent(key)
+            if len(recent) >= self.max:
+                return False
+            recent.append(time.time())
+            return True
+
+    def release(self, key: str) -> None:
+        with self._lock:
+            if self._recent(key):
+                self._fails[key].pop()
+
     def reset(self, key: str) -> None:
         with self._lock:
             self._fails.pop(key, None)
@@ -145,14 +161,15 @@ class Auth:
         return True
 
     # ---- email codes
-    def _check_code_quota(self, user: User) -> None:
-        """Raise TooManyCodes if `user` has been sent too many codes recently. Callers check this before touching
-        any challenge, so a refused request never replaces a code the user already has or resets its attempts."""
-        if self.mail_limiter.blocked(f"u{user.id}"):
+    def _take_code_quota(self, user: User) -> None:
+        """Count one code for `user`, or raise TooManyCodes if they have been sent too many recently. In one step, so
+        parallel requests cannot all pass. Callers do this before touching any challenge, so a refused request never
+        replaces a code the user already has or resets its attempts."""
+        if not self.mail_limiter.take(f"u{user.id}"):
             raise TooManyCodes()
 
     def _send_code(self, user: User, code: str) -> None:
-        self.mail_limiter.fail(f"u{user.id}")
+        """Email `code`, which the caller has counted with _take_code_quota."""
         subject, body = login_code_message(self.title, code, self.cfg.code_ttl_minutes)
         try:
             self.mailer.send(user.email, subject, body)
@@ -167,7 +184,7 @@ class Auth:
         if not user.email:
             raise UserError("this account has no email address, so a sign-in code cannot be sent; "
                             "ask an administrator")
-        self._check_code_quota(user)
+        self._take_code_quota(user)
         cid, code = self.users.new_challenge(user.id, self.cfg.code_ttl_minutes * 60)
         self._send_code(user, code)
         return self.challenge_token(cid, secrets.token_urlsafe(24))
@@ -194,9 +211,10 @@ class Auth:
         user = self.users.get(uid) if uid else None
         if not user:
             return False
-        self._check_code_quota(user)
+        self._take_code_quota(user)
         r = self.users.resend_challenge(cid, self.cfg.code_ttl_minutes * 60)
         if not r:
+            self.mail_limiter.release(f"u{user.id}")  # no code is sent
             return False
         self._send_code(user, r[1])
         return True
