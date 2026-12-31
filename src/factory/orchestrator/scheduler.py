@@ -44,19 +44,43 @@ class Scheduler:
         self._capped: dict[str, str] = {}   # target -> cap message already announced (event fires on the edge only)
         self._failed: dict[tuple, tuple[int, float]] = {}  # jobs that raised -> (times in a row, when to try again)
         self._kept: set[tuple] = set()     # branches the remote refused to delete; not tried again until restart
+        # (target, issue) that may be in_progress with nothing working on it -> what to say when blocking it
+        self._orphans: dict[tuple[str, str], str] = {}
         self._futures: list[Future] = []
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._data_lock = None  # open file, never closed: its lock ends with the process
 
     # ---- recovery
-    def recover(self) -> None:
-        """Runs and issues left in progress by a crashed or restarted process cannot still be running."""
+    def recover(self, *, block: bool = True) -> None:
+        """Runs and issues left in progress by a crashed or restarted process cannot still be running. With `block`
+        false the issues are only noted, and blocked by the orchestrator thread: writing them needs the issue host,
+        which the start of the server must not wait for."""
         self.fx.db.close_running("interrupted", "The factory restarted while this run was in progress.")
         for target, store in self.fx.stores.items():
             for i in store.list(Status.IN_PROGRESS):
-                store.comment(i.id, author=ORCHESTRATOR, kind="failure", body="Orchestrator restarted mid-run.")
-                store.transition(i.id, Status.BLOCKED, actor=ORCHESTRATOR, reason="orchestrator restarted mid-run")
+                self._orphans[(target, i.id)] = "Orchestrator restarted mid-run."
+        if block:
+            self._block_orphans()
+
+    def _block_orphans(self) -> None:
+        """Move issues that are in_progress with nothing working on them to blocked. One that cannot be written, for
+        example because the issue host is down, is tried again on the next tick."""
+        for (target, issue_id), why in list(self._orphans.items()):
+            with self._lock:
+                if ("implement", target, issue_id) in self._inflight:
+                    continue
+            try:
+                store = self.fx.stores[target]
+                with store.locked():
+                    if store.get(issue_id).status == Status.IN_PROGRESS:
+                        self.fx.db.close_running("error", why, target=target, issue_id=issue_id, role="implement")
+                        store.transition(issue_id, Status.BLOCKED, actor=ORCHESTRATOR, comment=why, kind="failure",
+                                         reason=why.rstrip(".").lower())
+            except Exception as e:
+                log.warning("cannot block %s/%s yet: %s", target, issue_id, e)
+                continue
+            self._orphans.pop((target, issue_id), None)
 
     # ---- work discovery
     def _submit(self, key: tuple, fn, *args) -> bool:
@@ -74,6 +98,8 @@ class Scheduler:
                     n = self._failed.get(key, (0, 0.0))[0] + 1
                     wait = min(RETRY_SECONDS * RETRY_FACTOR ** (n - 1), DAY_SECONDS)
                     self._failed[key] = (n, time.monotonic() + wait)
+                    if key[0] == "implement":  # it may have claimed the issue and then been unable to record the end
+                        self._orphans[key[1:]] = "The run ended without recording its result."
             else:
                 with self._lock:
                     self._failed.pop(key, None)
@@ -166,6 +192,7 @@ class Scheduler:
     def tick(self, wait: bool = False) -> int:
         fx = self.fx
         started = 0
+        self._block_orphans()
         if fx.budget.paused:
             return 0
         for target, store in fx.stores.items():
@@ -228,9 +255,13 @@ class Scheduler:
 
     def start(self) -> None:
         self._claim_data_dir()
-        self.recover()
+        self.recover(block=False)
 
         def loop():
+            try:
+                self._block_orphans()
+            except Exception:
+                log.exception("recovery failed")
             while not self._stop.wait(self.fx.cfg.orchestrator.poll_seconds):
                 try:
                     self.tick()
