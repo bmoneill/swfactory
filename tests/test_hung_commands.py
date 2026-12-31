@@ -17,6 +17,8 @@ def fake_ssh(tmp_path, monkeypatch, body):
     script.write_text(f"#!/bin/sh\n{body}\n")
     script.chmod(0o755)
     monkeypatch.setenv("GIT_SSH_COMMAND", str(script))
+    # git reads the repository it is started in, and in the sandbox this checkout's .git leads out of the container
+    monkeypatch.chdir(tmp_path)
 
 
 def test_a_stalled_remote_is_given_up_on_and_its_helpers_are_killed(tmp_path, monkeypatch):
