@@ -75,7 +75,7 @@ Head-SHA: 3f9c2ab             # on in_review / merged
 Fields: title, body           # on edit
 ```
 
-The subject is human-readable; the trailers are the machine-readable record (git trailer syntax, readable with `git log --format=%(trailers)`). `IssueStore` is the only code that writes these commits, and it rejects a transition whose `Actor` class is not allowed by the state machine. It collapses line breaks and control characters in the subject and in every trailer value to a space, so text from a user or an agent cannot forge a trailer. The human-decision audit (who accepted, who merged, and the SHA they reviewed) is therefore just `git log --grep '^Action: transition'`. Commits to the issues repo are never rewritten or force-pushed.
+The subject is human-readable; the trailers are the machine-readable record (git trailer syntax, readable with `git log --format=%(trailers)`). `IssueStore` is the only code that writes these commits, and it rejects a transition whose `Actor` class is not allowed by the state machine. It collapses line breaks and control characters in the subject and in every trailer value to a space, so text from a user or an agent cannot forge a trailer. The human-decision audit (who accepted, who merged, and the SHA they reviewed) is therefore just `git log --grep '^Action: transition'`. Commits to the issues repo are never rewritten or force-pushed. A change counts once it is committed: a push that fails is sent with the next sync. Whoever takes the store lock first discards what a killed or failed write left uncommitted, including git's lock files.
 
 ### State machine (`core/statemachine.py`)
 
@@ -234,7 +234,7 @@ A loop in the web process (a thread with a worker pool; can be split into its ow
 6. Retry failed Triage, Review and Retro runs with growing delays read from the runs table. After the last retry a human can start a triage or review again from the issue page.
 7. Clean up after merged and rejected issues, if configured. `delete_closed_branches` deletes the issue's `agent/*` branch on the remote if its head is still the recorded one. `artifact_keep_days` deletes its run artifacts after that many days. By default both are kept.
 
-At startup, runs that were still going are marked `interrupted` and their issues `blocked`.
+At startup, runs that were still going are marked `interrupted` and their issues `blocked`. If the issue host is down, the server starts anyway and blocks them once it can. A job that ends without being able to record its result leaves its issue to the next tick, which blocks it.
 
 ### 4.4 Sandbox
 
