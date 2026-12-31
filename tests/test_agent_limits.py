@@ -1,11 +1,14 @@
 """What an agent, or the text it is given, can do to the server: slow patterns, odd and huge files, huge issues."""
+import io
+import json
 import os
+import sys
 import time
 import types
 
 import pytest
 
-from factory.agents import tools
+from factory.agents import search_worker, tools
 from factory.agents.context import ContextBuilder, code_map, format_issue
 from factory.agents.roles import retro
 from factory.agents.tools import ToolContext, execute
@@ -156,3 +159,24 @@ def test_retro_sees_how_a_run_that_was_going_ended():
     assert rid not in retro.gather(fx)[0]
     db.finish_run(rid, outcome="tests_failed")
     assert f"{rid} implement p/1 outcome=tests_failed" in retro.gather(fx)[0]
+
+
+def work(monkeypatch, capsys, **job):
+    """Run the search worker in this process, where coverage sees it, and without setting a real alarm."""
+    alarms = []
+    monkeypatch.setattr(search_worker.signal, "alarm", alarms.append)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"limit": 2, "seconds": 7, "files": []} | job)))
+    search_worker.main()
+    assert alarms == [7]
+    return json.loads(capsys.readouterr().out)
+
+
+def test_search_worker_skips_what_it_cannot_read_and_stops_at_the_limit(tmp_path, monkeypatch, capsys):
+    (tmp_path / "binary").write_bytes(b"\xff\xfe hit")
+    (tmp_path / "text").write_text("hit one\nmiss\nhit two\nhit three\n")
+    files = [[n, str(tmp_path / n)] for n in ("binary", "gone", "text", "text")]
+    assert work(monkeypatch, capsys, pattern="hit", files=files) == {"matches": ["text:1:hit one", "text:3:hit two"]}
+
+
+def test_search_worker_reports_an_invalid_pattern(monkeypatch, capsys):
+    assert work(monkeypatch, capsys, pattern="(")["error"].startswith("invalid pattern")
