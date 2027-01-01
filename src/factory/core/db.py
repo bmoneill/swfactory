@@ -270,7 +270,8 @@ class Db:
 
     def get_artifact(self, run_id: str, path: str) -> dict | None:
         with self._c() as c:
-            r = c.execute("SELECT path,size,sha256 FROM artifacts WHERE run_id=? AND path=?", (run_id, path)).fetchone()
+            r = c.execute("SELECT run_id,path,size,sha256 FROM artifacts WHERE run_id=? AND path=?",
+                          (run_id, path)).fetchone()
         return dict(r) if r else None
 
     def artifact_runs(self, target: str, before: str) -> list[dict]:

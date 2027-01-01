@@ -313,3 +313,9 @@ def test_cancel_queued_issue(client):
     i = store.get("0001")
     assert i.status == Status.REJECTED and i.comments[-1].body == "not needed"
     assert "Cancel issue" not in client.get("/issues/project/0001").text
+
+
+def test_redirect_stays_on_this_server_whatever_the_ids_hold():
+    from factory.web.routes.views import back
+    assert back("project", "0001", msg="ok").headers["location"] == "/issues/project/0001?msg=ok"
+    assert back("/evil.example", "a?b#c\\d").headers["location"] == "/issues/%2Fevil.example/a%3Fb%23c%5Cd"

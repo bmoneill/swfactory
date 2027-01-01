@@ -20,9 +20,9 @@ TOKEN_RE = re.compile(r"\w+|\s+|[^\w\s]", re.UNICODE)
 
 # Characters that show as nothing or as blank space, break the line, or reorder the text around them: controls (not
 # tab), odd spaces, zero-width characters, bidi controls, fillers, variation selectors and tags.
-HIDDEN_RE = re.compile("([\x00-\x08\x0a-\x1f\x7f-\xa0\xad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2000-\u200f"
-                       "\u2028-\u202f\u205f-\u206f\u2800\u3000\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb"
-                       "\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff])")
+HIDDEN_RE = re.compile(r"([\x00-\x08\x0a-\x1f\x7f-\xa0\xad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2000-\u200f"
+                       r"\u2028-\u202f\u205f-\u206f\u2800\u3000\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb"
+                       r"\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff])")
 
 MAX_INTRALINE_CHARS = 1500      # skip word-level highlighting for pathological lines
 MIN_INTRALINE_RATIO = 0.35      # lines that share little read better as plain whole-line changes
