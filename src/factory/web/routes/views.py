@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unicodedata
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
@@ -59,11 +60,15 @@ def get_issue(request: Request, target: str, iid: str):
         raise HTTPException(404, "no such issue")
 
 
+def _issue_url(target: str, iid: str) -> str:
+    """Always a path on this server: a fixed prefix, then each part percent-encoded as one segment."""
+    return "/issues/" + quote(target, safe="") + "/" + quote(iid, safe="")
+
+
 def back(target: str, iid: str, msg: str = "", err: str = ""):
-    from urllib.parse import quote
     q = "&".join(p for p in (f"msg={quote(msg)}" if msg else "", f"err={quote(err)}" if err else "") if p)
     q = f"?{q}" if q else ""
-    return RedirectResponse(f"/issues/{target}/{iid}{q}", status_code=303)
+    return RedirectResponse(_issue_url(target, iid) + q, status_code=303)
 
 
 # ---------------------------------------------------------------- issues
@@ -141,7 +146,7 @@ def new_issue(request: Request, session=Depends(require_perm("issues.create")), 
                                          actor=human(session["user"]), labels=labels, status=status)
     except (ValueError, TransitionError) as e:
         raise HTTPException(400, str(e))
-    return RedirectResponse(f"/issues/{target}/{issue.id}", status_code=303)
+    return RedirectResponse(_issue_url(target, issue.id), status_code=303)
 
 
 @router.get("/issues/{target}/{iid}", response_class=HTMLResponse)
@@ -312,7 +317,7 @@ def review_page(request: Request, target: str, iid: str, session=Depends(require
 
 
 def _review_err(target: str, iid: str, err: str):
-    return RedirectResponse(f"/issues/{target}/{iid}/review?err={_q(err[:400])}", status_code=303)
+    return RedirectResponse(_issue_url(target, iid) + "/review?err=" + _q(err[:400]), status_code=303)
 
 
 @router.post("/issues/{target}/{iid}/merge")
@@ -343,7 +348,6 @@ def approve(request: Request, target: str, iid: str, session=Depends(require_per
 
 
 def _q(s: str) -> str:
-    from urllib.parse import quote
     return quote(s)
 
 
@@ -415,7 +419,7 @@ async def stop_run(request: Request, run_id: str, session=Depends(require_perm("
     if not db.get_run(run_id):
         raise HTTPException(404, "no such run")
     db.request_stop(run_id)
-    return RedirectResponse(f"/runs/{run_id}", status_code=303)
+    return RedirectResponse("/runs/" + quote(run_id, safe=""), status_code=303)
 
 
 @router.post("/runs/{run_id}/rerun")
@@ -427,7 +431,7 @@ async def rerun(request: Request, run_id: str, session=Depends(require_perm("iss
     if not run:
         raise HTTPException(404, "no such run")
     if not db.request_rerun(run_id):
-        return RedirectResponse(f"/runs/{run_id}", status_code=303)
+        return RedirectResponse("/runs/" + quote(run_id, safe=""), status_code=303)
     return back(run["target"], run["issue_id"], msg="The run will start again shortly")
 
 
@@ -437,11 +441,13 @@ def artifact(request: Request, run_id: str, path: str, session=Depends(require_u
     admin origin: only raster images are shown inline; everything else is an opaque download, and a CSP
     sandbox plus nosniff stop the browser from ever treating it as a page."""
     fx = request.app.state.fx
-    if not fx.db.get_artifact(run_id, path):
+    recorded = fx.db.get_artifact(run_id, path)
+    if not recorded:
         raise HTTPException(404)
-    root = artifact_store.artifact_dir(fx.cfg.data_dir, run_id)
+    # Build the path from the database's record, not from the URL.
+    root = artifact_store.artifact_dir(fx.cfg.data_dir, recorded["run_id"])
     try:
-        f = confine(root, path)
+        f = confine(root, recorded["path"])
     except SandboxError:
         raise HTTPException(404)
     if not f.is_file():
